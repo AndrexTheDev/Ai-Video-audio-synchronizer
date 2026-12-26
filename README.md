@@ -166,9 +166,10 @@ a canned EN→DE project with two speakers and eight emotional lines. Press
 
 ## Status
 
-v0.2 — complete pipeline + UI + wizard + packaging, tested with fake
-engines (38 tests) and via the live demo render. Real AI stages download
-their models on the user's PC at first start (by design — keeps the
-installer tiny and works offline after). See `docs/IMPLEMENTATION.md`
-for the honest list of remaining polish items (Kokoro/Demucs engine
-hardening, per-voice license review, batch queue).
+v0.4 — complete pipeline + UI + wizard + packaging. 64 unit tests run on
+Ubuntu and Windows; the Windows CI job additionally proves the *real*
+dub path inside the packaged exe (ffmpeg + Whisper + Argos + Piper,
+see above). Models/voices still download on the user's PC at first start
+(by design — keeps the installer tiny and works offline after). See
+`docs/IMPLEMENTATION.md` for the honest list of remaining polish items
+(Kokoro/Demucs engine hardening, per-voice license review, batch queue).

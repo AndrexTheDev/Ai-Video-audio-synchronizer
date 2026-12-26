@@ -262,6 +262,14 @@ Bundled-vs-downloaded core items are represented honestly in the UI
   index itself, extracts them to `app-data/argos/<src>__<dst>`, and runs
   them with CTranslate2 + SentencePiece; sentence splitting is a light
   regex instead of stanza SBD. Same pair/pivot semantics as before.
+* **E2E proof achieved** (Windows CI, packaged exe): staging, spoken demo
+  and the `--cli-video` dub all pass, output verified with ffprobe. Three
+  runner-only incompatibilities were found and fixed on the way:
+  argos-net.com 403s the default Python-urllib UA (send `ArgosTranslate`
+  UA, stream with retries); faster-whisper's PyAV decode path breaks with
+  the Windows PyAV wheel (`av.open(metadata_errors=...)` rejected) —
+  bypassed by passing a decoded float32 array; CTranslate2 needs
+  SentencePiece *pieces*, not token ids.
 * Roadmap (next): batch queue (multiple videos per run), laughter tags
   via Supertonic if maintenance resumes, optional Vulkan acceleration
   toggle for iGPUs with ≥16 GB.
