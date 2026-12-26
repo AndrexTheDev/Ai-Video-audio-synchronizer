@@ -94,3 +94,7 @@ def test_install_voice_already_installed_short_circuits(home):
     (voice_dir / "model.onnx").write_bytes(b"fake")
     code = cli.main(["--install-voice", "de_DE-thorsten-medium"])
     assert code == 0
+    report = json.loads((home / "install-voice.json").read_text(encoding="utf-8"))
+    assert report["ok"] is True
+    assert report["voice_id"] == "de_DE-thorsten-medium"
+    assert "model.onnx" in report["files"]

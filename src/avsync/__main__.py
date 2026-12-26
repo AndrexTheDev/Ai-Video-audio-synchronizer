@@ -132,9 +132,20 @@ def _run_install_voice(voice_id: str) -> int:
         print(f"Unknown voice id: {voice_id!r}", file=sys.stderr)
         print("Known ids:", ", ".join(v.id for v in catalog.ALL_VOICES), file=sys.stderr)
         return 2
+    report_path = config.app_data_dir() / "install-voice.json"
+
+    def _write_report(ok: bool, error: str = "") -> None:
+        voice_dir = config.voices_dir() / voice_id
+        files = sorted(p.name for p in voice_dir.glob("*")) if voice_dir.exists() else []
+        _report = {"ok": ok, "voice_id": voice_id, "error": error, "files": files}
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_path.write_text(json.dumps(_report, indent=2), encoding="utf-8")
+        print(json.dumps(_report, indent=2))
+
     status = catalog.component_status(comp, ctx)
     if status["installed"]:
         print(f"Voice {voice_id} is already installed.")
+        _write_report(True)
         return 0
 
     def _progress(cid: str, frac, msg: str) -> None:
@@ -145,10 +156,13 @@ def _run_install_voice(voice_id: str) -> int:
     try:
         path = manager.install(comp, ctx)
     except Exception as exc:
-        print(f"\nVoice install failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        msg = f"{type(exc).__name__}: {exc}"
+        print(f"\nVoice install failed: {msg}", file=sys.stderr)
+        _write_report(False, msg)
         return 1
     config.mark_component_installed(comp.id, path)
     print(f"\nVoice {voice_id} installed to {path or config.voices_dir() / voice_id}")
+    _write_report(True)
     return 0
 
 
