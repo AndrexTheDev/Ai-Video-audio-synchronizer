@@ -457,18 +457,36 @@ class ArgosTranslator:
             pkg.update_package_index()
         except Exception:
             pass  # offline: rely on already-installed packages
-        installed = {(p.code_from, p.code_to) for p in pkg.get_installed_packages()}
+        def _pair(p) -> tuple:
+            # argostranslate >= 1.10 renamed code_from/code_to to
+            # from_code/to_code and dropped install_from_index in favour
+            # of install_package_for_language_pair(). Support both.
+            fc = getattr(p, "from_code", None) or getattr(p, "code_from", None)
+            tc = getattr(p, "to_code", None) or getattr(p, "code_to", None)
+            return (fc, tc)
+
+        installed = {_pair(p) for p in pkg.get_installed_packages()}
+
+        def _install_pair(a: str, b: str) -> bool:
+            fn = getattr(pkg, "install_package_for_language_pair", None)
+            if fn is not None:
+                return bool(fn(a, b))
+            cand = [p for p in pkg.get_available_packages() if _pair(p) == (a, b)]
+            if not cand:
+                return False
+            if hasattr(pkg, "install_from_index"):
+                pkg.install_from_index(cand[0])
+            else:
+                cand[0].install()
+            return True
 
         def need(a: str, b: str) -> bool:
             if (a, b) in installed:
                 return True
-            available = pkg.get_available_packages()
-            cand = [p for p in available if p.code_from == a and p.code_to == b]
-            if not cand:
-                return False
-            pkg.install_from_index(cand[0])
-            installed.add((a, b))
-            return True
+            if _install_pair(a, b):
+                installed.add((a, b))
+                return True
+            return False
 
         if need(s, d):
             return

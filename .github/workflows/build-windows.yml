@@ -292,7 +292,7 @@ jobs:
           # EN speech -> Whisper tiny -> Argos EN->DE -> Piper DE -> mux.
           $out = "demo\sample_de_dubbed.mp4"
           if (Test-Path $out) { Remove-Item $out -Force }
-          $p = Start-Process -FilePath "dist\AVSync\AVSync.exe" -ArgumentList @("--cli-video", "demo\sample.mp4", "--target", "de", "--profile", "light") -PassThru
+          $p = Start-Process -FilePath "dist\AVSync\AVSync.exe" -ArgumentList @("--cli-video", "demo\sample.mp4", "--target", "de", "--profile", "light") -RedirectStandardOutput dub-out.txt -RedirectStandardError dub-err.txt -PassThru
           $deadline = (Get-Date).AddSeconds(720)
           while ((Get-Date) -lt $deadline -and -not $p.HasExited) {
             Start-Sleep -Seconds 5
@@ -314,6 +314,12 @@ jobs:
             $listing = (Get-ChildItem "demo" -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name) ($($_.Length))" }) -join ','
             $jobInfo = (Get-ChildItem (Join-Path $env:LOCALAPPDATA "AVSync\jobs") -Recurse -Depth 2 -ErrorAction SilentlyContinue | Select-Object -First 20 | ForEach-Object { "$($_.Name) ($($_.Length))" }) -join ','
             Write-Host "::error::End-to-end dub failed. exited=$($p.HasExited) demo/: $listing jobs/: $jobInfo"
+            $tail = (Get-Content dub-out.txt -Tail 12 -ErrorAction SilentlyContinue) -join ' | '
+            $tailErr = (Get-Content dub-err.txt -Tail 12 -ErrorAction SilentlyContinue) -join ' | '
+            if ($tail.Length -gt 900) { $tail = $tail.Substring($tail.Length - 900) }
+            if ($tailErr.Length -gt 900) { $tailErr = $tailErr.Substring($tailErr.Length - 900) }
+            Write-Host "::error::dub stdout tail: $tail"
+            Write-Host "::error::dub stderr tail: $tailErr"
           }
           if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
           if (-not $ok) { throw "end-to-end dub failed" }
