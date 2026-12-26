@@ -267,15 +267,11 @@ def _reg_gpu_name() -> str:
 
 
 def _gpu_windows() -> str:
-    # Registry first (instant), PowerShell/CIM only as a slow fallback.
+    # Registry only. PowerShell/CIM fallbacks can stall for minutes on
+    # some machines (WMI first-indexing) and must never block app start;
+    # the GPU name is cosmetic — "Unknown" is a perfectly good answer.
     name = _with_timeout(_reg_gpu_name, 3.0, "")
-    if name:
-        return name
-    out = _run_quiet([
-        "powershell", "-NoProfile", "-Command",
-        "(Get-CimInstance Win32_VideoController | Select-Object -First 1 -ExpandProperty Name)",
-    ], timeout=5.0)
-    return out or "Unknown (not needed — CPU mode)"
+    return name or "Unknown (not needed — CPU mode)"
 
 
 def _gpu_linux() -> str:
@@ -291,12 +287,6 @@ def _cpu_name() -> str:
         name = _with_timeout(_reg_cpu_name, 3.0, "")
         if name:
             return name
-        out = _run_quiet([
-            "powershell", "-NoProfile", "-Command",
-            "(Get-CimInstance Win32_Processor | Select-Object -First 1 -ExpandProperty Name)",
-        ], timeout=5.0)
-        if out:
-            return out
     elif sys.platform.startswith("linux"):
         try:
             with open("/proc/cpuinfo", encoding="utf-8") as fh:
