@@ -13,6 +13,7 @@ concurrency:
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -42,14 +43,25 @@ jobs:
           if-no-files-found: ignore
       - name: Smoke test packaged exe
         shell: pwsh
+        timeout-minutes: 5
         run: |
+          # Poll for the smoke JSON instead of -Wait: Start-Process -Wait is
+          # unreliable for console=False (GUI-subsystem) exes, and we want a
+          # hard bound even if hardware detection stalls on the runner.
           $env:AVSYNC_SMOKE_CHECK = "1"
-          $p = Start-Process -FilePath "dist\AVSync\AVSync.exe" -Wait -PassThru
-          Write-Host "AVSync.exe exit code: $($p.ExitCode)"
-          if ($p.ExitCode -ne 0) { throw "AVSync.exe smoke run failed" }
           $f = Join-Path $env:LOCALAPPDATA "AVSync\smoke-check.json"
-          if (-not (Test-Path $f)) { throw "smoke-check.json was not created" }
-          Get-Content $f
+          if (Test-Path $f) { Remove-Item $f -Force }
+          $p = Start-Process -FilePath "dist\AVSync\AVSync.exe" -PassThru
+          $deadline = (Get-Date).AddSeconds(150)
+          while ((Get-Date) -lt $deadline -and -not (Test-Path $f)) { Start-Sleep -Seconds 2 }
+          if (Test-Path $f) {
+            Write-Host "smoke-check.json created:"
+            Get-Content $f
+          } else {
+            Write-Host "::error::AVSync.exe did not create smoke-check.json within 150s (pid $($p.Id), exited=$($p.HasExited))"
+          }
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+          if (-not (Test-Path $f)) { throw "smoke check failed" }
       - name: Zip portable app
         run: Compress-Archive -Path dist\AVSync -DestinationPath AVSync-windows.zip
       - uses: actions/upload-artifact@v4
