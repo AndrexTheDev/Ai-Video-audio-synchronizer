@@ -635,7 +635,12 @@ class SherpaPiperTts:
             return None
         lexicon = d / "lexicon.txt"
         data_dir = d / "espeak-ng-data"
-        return onnx_files[0], tokens, lexicon, data_dir
+        # The voice model is by far the largest .onnx in the pack; picking
+        # alphabetically-first can grab a small auxiliary model in packs
+        # that ship more than one (native error: "sampling rate not
+        # specified" and similar).
+        model = max(onnx_files, key=lambda p: p.stat().st_size)
+        return model, tokens, lexicon, data_dir
 
     def available(self, voice_id: str) -> bool:
         if self._voice_files(voice_id) is None:

@@ -210,6 +210,9 @@ jobs:
             if (-not $ok) {
               try { $errVal = ($report | ConvertFrom-Json).error } catch { $errVal = "(unparsable report)" }
               Write-Host "::error::Synth check failed: $errVal"
+              $vdir = Join-Path $env:LOCALAPPDATA "AVSync\voices\de_DE-thorsten-medium"
+              $vinv = (Get-ChildItem $vdir -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name) ($($_.Length))" }) -join ','
+              Write-Host "::error::Voice pack inventory: $vinv"
               $dlls = (Get-ChildItem "dist\AVSync\_internal" -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'sherpa|onnxruntime' } | Select-Object -First 12 | ForEach-Object { $_.Name }) -join ','
               Write-Host "::error::Bundle native libs (sherpa/onnxruntime): $dlls"
             }
