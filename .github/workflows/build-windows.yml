@@ -43,22 +43,34 @@ jobs:
           if-no-files-found: ignore
       - name: Smoke test packaged exe
         shell: pwsh
-        timeout-minutes: 5
+        timeout-minutes: 8
         run: |
           # Poll for the smoke JSON instead of -Wait: Start-Process -Wait is
           # unreliable for console=False (GUI-subsystem) exes, and we want a
-          # hard bound even if hardware detection stalls on the runner.
+          # hard bound even if the first start stalls (Defender first-scan
+          # of a freshly built exe + its DLLs can take minutes on runners).
+          try { Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE" -ErrorAction Stop } catch { Write-Host "Defender exclusion failed: $_" }
+          try { Add-MpPreference -ExclusionProcess "AVSync.exe" -ErrorAction Stop } catch { Write-Host "Defender process exclusion failed: $_" }
           $env:AVSYNC_SMOKE_CHECK = "1"
           $f = Join-Path $env:LOCALAPPDATA "AVSync\smoke-check.json"
           if (Test-Path $f) { Remove-Item $f -Force }
           $p = Start-Process -FilePath "dist\AVSync\AVSync.exe" -PassThru
-          $deadline = (Get-Date).AddSeconds(150)
-          while ((Get-Date) -lt $deadline -and -not (Test-Path $f)) { Start-Sleep -Seconds 2 }
+          $deadline = (Get-Date).AddSeconds(300)
+          $lastLog = Get-Date
+          while ((Get-Date) -lt $deadline -and -not (Test-Path $f)) {
+            Start-Sleep -Seconds 5
+            if ($p.HasExited) { break }
+            if (((Get-Date) - $lastLog).TotalSeconds -ge 30) {
+              $lastLog = Get-Date
+              try { $cpu = (Get-Process -Id $p.Id -ErrorAction Stop).CPU } catch { $cpu = -1 }
+              Write-Host "still waiting... exited=$($p.HasExited) cpu=$cpu s"
+            }
+          }
           if (Test-Path $f) {
             Write-Host "smoke-check.json created:"
             Get-Content $f
           } else {
-            Write-Host "::error::AVSync.exe did not create smoke-check.json within 150s (pid $($p.Id), exited=$($p.HasExited))"
+            Write-Host "::error::AVSync.exe did not create smoke-check.json in time (pid $($p.Id), exited=$($p.HasExited), exitcode=$($p.ExitCode))"
           }
           if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
           if (-not (Test-Path $f)) { throw "smoke check failed" }
