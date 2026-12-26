@@ -90,6 +90,48 @@ jobs:
           }
           if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
           if (-not $runtimeOk) { throw "smoke check failed: runtime not reached" }
+      - name: Install real Piper voice via EXE (runtime proof)
+        shell: pwsh
+        timeout-minutes: 12
+        run: |
+          # Exercise the exact code path a user hits in the wizard:
+          # catalog download -> safe_extract -> flatten, inside the
+          # packaged exe. Success = the .onnx landed in app-data voices
+          # (ExitCode is unreliable for console=False exes).
+          $p = Start-Process -FilePath "dist\AVSync\AVSync.exe" `
+            -ArgumentList "--install-voice", "de_DE-thorsten-medium" `
+            -Wait -PassThru -NoNewWindow `
+            -RedirectStandardOutput install-voice.log -RedirectStandardError install-voice.err.log
+          Write-Host "--- stdout (tail) ---"; Get-Content install-voice.log -Tail 15 -ErrorAction SilentlyContinue
+          Write-Host "--- stderr (tail) ---"; Get-Content install-voice.err.log -Tail 15 -ErrorAction SilentlyContinue
+          $voiceDir = Join-Path $env:LOCALAPPDATA "AVSync\voices\de_DE-thorsten-medium"
+          $onnx = Get-ChildItem $voiceDir -Filter *.onnx -ErrorAction SilentlyContinue
+          if (-not $onnx) {
+            Write-Host "::error::Voice install via EXE failed; no .onnx in $voiceDir. Files: $((Get-ChildItem $env:LOCALAPPDATA\AVSync -Recurse -Depth 2 -ErrorAction SilentlyContinue | Select-Object -First 20 | ForEach-Object FullName) -join '; ')"
+            throw "voice install failed"
+          }
+          Write-Host "Installed voice files: $($onnx.Name -join ', ')"
+      - name: Synthesize test line via EXE (sherpa-onnx proof)
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          # Real sherpa-onnx synthesis through the bundled EXE: proves the
+          # native runtime (DLLs collected by PyInstaller) actually speaks.
+          $p = Start-Process -FilePath "dist\AVSync\AVSync.exe" `
+            -ArgumentList "--synth-check", "de_DE-thorsten-medium" `
+            -Wait -PassThru -NoNewWindow `
+            -RedirectStandardOutput synth-check.log -RedirectStandardError synth-check.err.log
+          Write-Host "--- stdout (tail) ---"; Get-Content synth-check.log -Tail 25 -ErrorAction SilentlyContinue
+          Write-Host "--- stderr (tail) ---"; Get-Content synth-check.err.log -Tail 25 -ErrorAction SilentlyContinue
+          $f = Join-Path $env:LOCALAPPDATA "AVSync\synth-check.json"
+          if (-not (Test-Path $f)) { throw "synth-check.json was not created" }
+          $report = Get-Content $f -Raw
+          Write-Host $report
+          if ($report -notmatch '"ok":\s*true') {
+            Write-Host "::error::Synth check did not pass: $report"
+            throw "synth check failed"
+          }
+          Write-Host "Real-voice synthesis verified."
       - name: Zip portable app
         run: Compress-Archive -Path dist\AVSync -DestinationPath AVSync-windows.zip
       - uses: actions/upload-artifact@v4

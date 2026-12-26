@@ -136,6 +136,18 @@ a canned EN→DE project with two speakers and eight emotional lines. Press
 **Render** to hear time-fitting and mixing work end-to-end with zero downloads
 (fake voices are speech-like tones — real voices come from the wizard packs).
 
+## What's new in v0.3
+
+* **Real voices, proven by CI** — the Windows build now smoke-tests the
+  *actual* speech engine: it downloads a real Piper voice through the app's
+  own installer and synthesizes a test line inside the packaged exe
+  (`--install-voice` / `--synth-check` headless modes, also handy for
+  scripting). No more "works with fakes only" blind spots for TTS.
+* **Kokoro voices actually work in the app** — the small Kokoro runtime
+  now ships in the installer (models still download on demand).
+* **Faster, safer start** — hardware detection no longer waits on
+  PowerShell/WMI lookups; the app opens immediately on every machine.
+
 ## What's new in v0.2
 
 * **🚀 One-click presets** — Standard, YouTube (−14 LUFS), Lecture

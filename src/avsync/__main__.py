@@ -28,6 +28,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--demo", action="store_true", help="fake engines (no model downloads)")
     parser.add_argument("--check", action="store_true", help="print hardware report and exit")
+    parser.add_argument("--install-voice", metavar="VOICE_ID",
+                        help="download + install one voice (catalog id, e.g. de_DE-thorsten-medium), then exit")
+    parser.add_argument("--synth-check", metavar="VOICE_ID", nargs="?", const="",
+                        help="synthesize a test line with an installed voice and verify audible output, then exit")
     parser.add_argument("--cli-video", metavar="VIDEO", help="transcribe + render a video headlessly")
     parser.add_argument("--target", default="de", help="target language code (CLI mode)")
     parser.add_argument("--source", default="auto", help="source language or 'auto' (CLI mode)")
@@ -60,6 +64,12 @@ def main(argv: list[str] | None = None) -> int:
         _out.write_text(json.dumps(_report, indent=2), encoding="utf-8")
         print(f"Smoke check written to {_out}")
         return 0
+
+    if args.install_voice:
+        return _run_install_voice(args.install_voice)
+
+    if args.synth_check is not None:
+        return _run_synth_check(args.synth_check)
 
     if args.check:
         from .hardware import detect_hardware, recommend_for
@@ -104,6 +114,94 @@ def main(argv: list[str] | None = None) -> int:
     api.window = window
     webview.start(debug=demo)
     return 0
+
+
+def _run_install_voice(voice_id: str) -> int:
+    """Headless voice download through the same catalog path as the wizard.
+
+    Used by the Windows CI job to prove the real download/extract/flatten
+    pipeline works in the packaged exe, and handy for scripting installs.
+    """
+    import threading
+
+    from . import catalog, config
+
+    ctx = catalog.DownloadContext(target_lang="de", profile="balanced")
+    comp = catalog.component_by_id(f"voice-{voice_id}", ctx)
+    if comp is None:
+        print(f"Unknown voice id: {voice_id!r}", file=sys.stderr)
+        print("Known ids:", ", ".join(v.id for v in catalog.ALL_VOICES), file=sys.stderr)
+        return 2
+    status = catalog.component_status(comp, ctx)
+    if status["installed"]:
+        print(f"Voice {voice_id} is already installed.")
+        return 0
+
+    def _progress(cid: str, frac, msg: str) -> None:
+        pct = "  …  " if frac is None else f"{frac * 100:5.1f}%"
+        print(f"[{cid}] {pct}  {msg}", flush=True)
+
+    manager = catalog.DownloadManager(progress=_progress, cancel=threading.Event())
+    try:
+        path = manager.install(comp, ctx)
+    except Exception as exc:
+        print(f"\nVoice install failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+    config.mark_component_installed(comp.id, path)
+    print(f"\nVoice {voice_id} installed to {path or config.voices_dir() / voice_id}")
+    return 0
+
+
+def _run_synth_check(voice_id: str) -> int:
+    """End-to-end proof that a real voice synthesizes audible speech.
+
+    Writes synth-check.json next to the other reports in app-data and
+    returns 0 only if speech was produced (duration + non-silent RMS).
+    Used by the Windows CI job against the packaged exe.
+    """
+    import numpy as np
+
+    from . import catalog, config
+    from .emotion import read_wav_pcm16
+    from .engines import SherpaPiperTts
+
+    report: dict = {"ok": False, "voice_id": voice_id}
+    try:
+        tts = SherpaPiperTts(threads=2)
+        candidates = [voice_id] if voice_id else [
+            v.id for v in catalog.ALL_VOICES
+            if v.engine == "piper" and tts.available(v.id)
+        ]
+        chosen = next((v for v in candidates if tts.available(v)), None)
+        if chosen is None:
+            raise RuntimeError(
+                "No installed Piper voice found. "
+                "Install one first, e.g.: avsync --install-voice de_DE-thorsten-medium"
+            )
+        report["voice_id"] = chosen
+        out_path = str(config.app_data_dir() / "synth-check.wav")
+        duration = tts.synth("Hello, this is a test of the voice.", chosen, 1.0, out_path)
+        samples, sr = read_wav_pcm16(out_path)
+        # read_wav_pcm16 returns raw int16; normalize before squaring
+        # (int16**2 would overflow to NaN in float conversion downstream).
+        pcm = np.asarray(samples, dtype=np.float32).reshape(-1) / 32768.0
+        rms = float(np.sqrt(np.mean(np.square(pcm)))) if len(pcm) else 0.0
+        report.update({
+            "duration_s": round(float(duration), 3),
+            "sample_rate": int(sr),
+            "rms": round(rms, 5),
+            "wav": out_path,
+        })
+        report["ok"] = bool(duration >= 0.3 and rms > 0.01)
+        if not report["ok"]:
+            report["error"] = "synthesized audio is silent or too short"
+    except Exception as exc:
+        report["error"] = f"{type(exc).__name__}: {exc}"
+    out = config.app_data_dir() / "synth-check.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print(json.dumps(report, indent=2))
+    return 0 if report["ok"] else 1
 
 
 def _run_cli(args, demo: bool) -> int:

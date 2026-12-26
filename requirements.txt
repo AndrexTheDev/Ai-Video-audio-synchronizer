@@ -5,5 +5,8 @@ numpy>=1.26
 faster-whisper>=1.0.3
 argostranslate>=1.9.6
 sherpa-onnx>=1.10.0
+# Kokoro voices are an optional wizard pack (Kokoro engine); the small
+# runtime ships in the app, models download on first use.
+kokoro-onnx
 psutil>=5.9.0
 pywebview>=4.4

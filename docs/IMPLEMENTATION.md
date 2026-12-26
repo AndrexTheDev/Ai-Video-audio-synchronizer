@@ -217,3 +217,24 @@ Bundled-vs-downloaded core items are represented honestly in the UI
 * CI: tests run on Ubuntu **and** Windows; the build workflow runs on
   every branch push, builds `AVSync.exe`, and smoke-tests it with
   `AVSYNC_SMOKE_CHECK=1` (hardware JSON report, no GUI) on the runner.
+
+### Implemented in v0.3 (real-runtime verification)
+
+* **Headless real-engine modes** (`__main__.py`): `--install-voice <id>`
+  runs the exact wizard download path (catalog → extract → flatten) from
+  the CLI, and `--synth-check [voice-id]` synthesizes a test line and
+  verifies audible output (duration + RMS). The Windows CI job now
+  installs a real Piper voice through the packaged exe and synthesizes
+  with the bundled sherpa-onnx runtime — the first end-to-end proof that
+  the real TTS stack works inside the PyInstaller bundle.
+* **Kokoro runtime ships in the app**: `kokoro-onnx` moved into the core
+  requirements + spec `collect_all` (models still download via wizard).
+  Missing optional packages (Kokoro/Demucs) fail with clear messages;
+  Demucs degrades to background ducking with a job warning.
+* **Startup can never block on cosmetics**: CPU/GPU *names* are read
+  from the Windows registry with a thread timeout (no PowerShell/WMI
+  subprocesses at start), after the CI runner showed WMI lookups can
+  stall for minutes.
+* Roadmap (next): batch queue (multiple videos per run), laughter tags
+  via Supertonic if maintenance resumes, optional Vulkan acceleration
+  toggle for iGPUs with ≥16 GB.

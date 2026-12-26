@@ -887,8 +887,9 @@ class DemucsSeparator:
             import demucs_onnx
         except Exception as exc:
             raise RuntimeError(
-                "Demucs engine not available (pip install demucs-onnx). "
-                "Falling back to background ducking."
+                "Studio music separation needs the demucs-onnx runtime, which "
+                "is not part of this build (source installs: pip install "
+                "demucs-onnx). Falling back to lightweight background ducking."
             ) from exc
 
         stems: dict = {}
