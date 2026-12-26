@@ -273,3 +273,17 @@ td textarea {
 
 .recent-row { display: flex; gap: 10px; align-items: center; padding: 8px 0; border-bottom: 1px solid #1e2530; }
 .recent-row .grow { flex: 1; }
+
+/* ---------- presets ---------- */
+.preset-row { display: flex; gap: 10px; flex-wrap: wrap; }
+.preset-chip {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
+  background: var(--panel-2); color: var(--text);
+  border: 1px solid var(--border); border-radius: 12px;
+  padding: 10px 14px; cursor: pointer; text-align: left; max-width: 230px;
+}
+.preset-chip:hover { border-color: var(--accent); }
+.preset-chip.active { border-color: var(--accent-2); background: #14231e; }
+.preset-chip .p-icon { font-size: 17px; }
+.preset-chip .p-label { font-weight: 700; font-size: 14px; }
+.preset-chip .p-desc { color: var(--muted); font-size: 11.5px; line-height: 1.35; }

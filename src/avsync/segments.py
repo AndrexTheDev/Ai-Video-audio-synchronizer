@@ -132,6 +132,9 @@ class JobConfig:
     loudness_lufs: float = -16.0
     whisper_model: str = ""
     demo_mode: bool = False
+    # Snapshot of learned speaking rates (voice|lang -> chars/sec) used for
+    # translation length budgets in this job. See config.Settings.
+    calibrated_cps: dict = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, data: dict) -> "JobConfig":

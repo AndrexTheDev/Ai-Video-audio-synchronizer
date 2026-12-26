@@ -174,6 +174,7 @@ class Component:
     dest_rel: str = ""                  # extraction dir for archives
     whisper_size: str = ""              # for asr-model (resolved per profile)
     argos_pairs: list = field(default_factory=list)  # [(src,dst),...]
+    pip_package: str = ""               # for spec_kind == "pip_install"
 
     def to_dict(self, status: dict | None = None, ctx: "DownloadContext | None" = None) -> dict:
         size = self.size_mb
@@ -328,6 +329,13 @@ STATIC_COMPONENTS: list[Component] = [
                      "components/llm/qwen2.5-1.5b-instruct-q4_k_m.gguf"),
         ],
     ),
+    Component(
+        id="chatterbox-pack", name="🎙️ Studio voice cloning pack (Chatterbox)", category="optional", size_mb=4500,
+        license="MIT (code and weights)",
+        description="Clones the ORIGINAL speaker's voice (zero-shot from a few seconds of their speech), so the dub sounds like the same actor speaking your language. Emotion delivery still applies (exaggeration + speed/gain/pitch DSP).",
+        hint="STUDIO PACK for powerful machines only: needs an NVIDIA GPU with at least 8 GB VRAM (16 GB RAM recommended) and ~4.5 GB for PyTorch + weights. On an 8 GB iGPU laptop this will NOT run well — Piper voices are the right default there. From source it installs into your Python env; in the packaged app use a sidecar venv via AVSYNC_CHATTERBOX_PYTHON (see docs).",
+        default_selected=False, spec_kind="pip_install", pip_package="chatterbox-tts",
+    ),
 ]
 
 
@@ -464,6 +472,23 @@ def component_status(comp: Component, ctx: DownloadContext) -> dict:
         if cid == "llm-model":
             ok = _glob_any("components/llm/*.gguf")
             return {"installed": ok, "detail": "Downloaded" if ok else "Not downloaded yet", "path": ""}
+        if cid == "chatterbox-pack":
+            import importlib.util
+
+            sidecar = os.environ.get("AVSYNC_CHATTERBOX_PYTHON")
+            ok = bool(sidecar and Path(sidecar).exists())
+            if not ok:
+                try:
+                    ok = importlib.util.find_spec("chatterbox") is not None
+                except Exception:
+                    ok = False
+            if sidecar:
+                detail = f"Sidecar python: {sidecar}"
+            elif ok:
+                detail = "Installed in app environment"
+            else:
+                detail = "Not installed (needs GPU + ~4.5 GB)"
+            return {"installed": ok, "detail": detail, "path": ""}
         if cid.startswith("argos-"):
             return {"installed": _argos_pair_installed(comp), "detail": "", "path": ""}
     except Exception as exc:  # never let status checks crash the UI
@@ -634,6 +659,8 @@ class DownloadManager:
             return self._install_github_latest(comp, ctx)
         if kind == "files":
             return self._install_files(comp, ctx)
+        if kind == "pip_install":
+            return self._install_pip(comp, ctx)
         raise DownloadError(f"Unknown component type: {kind}")
 
     def delete(self, comp: Component) -> None:
@@ -724,6 +751,29 @@ class DownloadManager:
         path = download_model(model)
         self.progress(comp.id, 1.0, "Model downloaded")
         return str(path)
+
+    def _install_pip(self, comp: Component, ctx: DownloadContext) -> str:
+        import sys
+
+        if getattr(sys, "frozen", False):
+            raise DownloadError(
+                "The Studio pack can't pip-install into the packaged app. "
+                "Create a sidecar venv (Python 3.11), run "
+                "`pip install chatterbox-tts` inside it, then set the "
+                "environment variable AVSYNC_CHATTERBOX_PYTHON to that "
+                "venv's python.exe and restart AVSync. See docs/IMPLEMENTATION.md."
+            )
+        self.progress(comp.id, 0.0, f"Installing {comp.pip_package} — this downloads PyTorch too (several GB)…")
+        _check_cancel(self.cancel)
+        proc = subprocess.run(
+            [sys.executable, "-m", "pip", "install", comp.pip_package],
+            capture_output=True, text=True,
+        )
+        if proc.returncode != 0:
+            tail = ((proc.stderr or "") + (proc.stdout or ""))[-1200:]
+            raise DownloadError(f"pip install failed for {comp.pip_package}:\n{tail}")
+        self.progress(comp.id, 1.0, "Installed")
+        return ""
 
     def _install_argos(self, comp: Component, ctx: DownloadContext) -> str:
         from .engines import ArgosTranslator  # lazy: engines imports catalog for voices

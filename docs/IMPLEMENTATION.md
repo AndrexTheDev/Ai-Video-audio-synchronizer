@@ -195,7 +195,25 @@ Bundled-vs-downloaded core items are represented honestly in the UI
 * Per-voice Piper licenses: each voice card links its MODEL_CARD; offered
   defaults are the widely-used permissive sets, but commercial
   redistribution should re-check the specific voice.
-* Roadmap: studio voice-cloning pack (Chatterbox MIT first), laughter
-  tags via Supertonic if maintenance resumes, batch queue, presets
-  (YouTube/lecture/film), calibrated TTS chars/sec per voice after first
-  render, optional Vulkan acceleration toggle for iGPUs with ≥16 GB.
+* Roadmap (next): laughter tags via Supertonic if maintenance resumes,
+  batch queue, optional Vulkan acceleration toggle for iGPUs with ≥16 GB.
+
+### Implemented in v0.2
+
+* **Presets** (`presets.py`): Standard, YouTube, Lecture, Film, Podcast —
+  bundles of loudness/background/translator/subtitle defaults applied from
+  the Create tab (visual hint only; any manual change clears the active chip).
+* **Calibrated speaking rates**: `TimeFitter` reports the synthesised
+  duration before `atempo`; the pipeline aggregates chars/sec per
+  `voice|lang`, the Api persists them into `Settings.calibrated_cps`, and
+  the next transcribe run uses them for translation char budgets
+  (`engines.char_budget(..., base_cps=...)`). Demo/fake renders are excluded.
+* **Studio pack** (`chatterbox-pack`, MIT): in-process when
+  `chatterbox-tts` is importable, otherwise via a sidecar venv
+  (`AVSYNC_CHATTERBOX_PYTHON`) running `chatterbox_sidecar.py`. The
+  pipeline cuts a reference clip from each cloned speaker's longest line;
+  emotion maps to Chatterbox `exaggeration`. Requires CUDA (≥8 GB VRAM);
+  the Models tab says so in plain language and never auto-selects it.
+* CI: tests run on Ubuntu **and** Windows; the build workflow runs on
+  every branch push, builds `AVSync.exe`, and smoke-tests it with
+  `AVSYNC_SMOKE_CHECK=1` (hardware JSON report, no GUI) on the runner.

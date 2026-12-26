@@ -3,7 +3,12 @@ name: Build Windows app
 on:
   workflow_dispatch:
   push:
+    branches: ["main", "arena/**"]
     tags: ["v*"]
+
+concurrency:
+  group: build-windows-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -21,6 +26,16 @@ jobs:
         run: python -m pytest -q
       - name: Build with PyInstaller
         run: pyinstaller packaging\AVSync.spec --noconfirm --clean
+      - name: Smoke test packaged exe
+        shell: pwsh
+        run: |
+          $env:AVSYNC_SMOKE_CHECK = "1"
+          $p = Start-Process -FilePath "dist\AVSync\AVSync.exe" -Wait -PassThru
+          Write-Host "AVSync.exe exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw "AVSync.exe smoke run failed" }
+          $f = Join-Path $env:LOCALAPPDATA "AVSync\smoke-check.json"
+          if (-not (Test-Path $f)) { throw "smoke-check.json was not created" }
+          Get-Content $f
       - name: Zip portable app
         run: Compress-Archive -Path dist\AVSync -DestinationPath AVSync-windows.zip
       - uses: actions/upload-artifact@v4

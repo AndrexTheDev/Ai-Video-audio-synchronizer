@@ -88,6 +88,10 @@ class Settings:
     loudness_lufs: float = -16.0
     whisper_model: str = ""            # explicit override, "" = by profile
     demo_mode: bool = False            # fake engines, for preview/testing
+    preset: str = "standard"           # last applied preset (ui hint only)
+    # Learned speaking rates from finished renders:
+    # {"voice-id|lang": chars_per_second_at_1.0x} — improves translation budgets.
+    calibrated_cps: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return asdict(self)

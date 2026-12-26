@@ -4,17 +4,26 @@ on:
   push:
   pull_request:
 
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - name: Install test dependencies (core only — AI libs are lazy)
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install numpy pytest imageio-ffmpeg
+        run: python -m pip install --upgrade pip numpy pytest
+      - name: Install imageio-ffmpeg if available (E2E video test)
+        continue-on-error: true
+        run: python -m pip install imageio-ffmpeg
       - name: Run tests
         run: python -m pytest -q

@@ -136,10 +136,27 @@ a canned EN→DE project with two speakers and eight emotional lines. Press
 **Render** to hear time-fitting and mixing work end-to-end with zero downloads
 (fake voices are speech-like tones — real voices come from the wizard packs).
 
+## What's new in v0.2
+
+* **🚀 One-click presets** — Standard, YouTube (−14 LUFS), Lecture
+  (ducked room tone), Film & Series (broadcast −23 LUFS, keeps music & FX,
+  context LLM translation), Podcast (clean voice-only). One click sets
+  loudness, background mode, translator and subtitles; tweak anything after.
+* **🎚️ Learned speaking rates** — after each real render AVSync measures
+  each voice's natural chars/sec and uses it to size future translations,
+  so lines fit their slots even better. Visible in Settings.
+* **🎙️ Studio voice-cloning pack (optional)** — clones the *original*
+  speaker's voice (Chatterbox, MIT) for GPUs with ≥8 GB VRAM / 16 GB RAM
+  machines. Clearly badged in the Models tab; never auto-installed.
+  The 8 GB iGPU laptop path stays Piper-first.
+* CI now tests on **Ubuntu and Windows**, builds the Windows app on every
+  push, and smoke-tests the packaged `AVSync.exe` on the runner.
+
 ## Status
 
-v0.1 — complete pipeline + UI + wizard + packaging implemented and tested
-with fake engines. Real AI stages download their models on the user's PC at
-first start (by design — keeps the installer tiny and works offline after).
-See `docs/IMPLEMENTATION.md` for the honest list of remaining polish items
-(studio voice cloning, Kokoro/Demucs engine hardening, per-voice license review).
+v0.2 — complete pipeline + UI + wizard + packaging, tested with fake
+engines (38 tests) and via the live demo render. Real AI stages download
+their models on the user's PC at first start (by design — keeps the
+installer tiny and works offline after). See `docs/IMPLEMENTATION.md`
+for the honest list of remaining polish items (Kokoro/Demucs engine
+hardening, per-voice license review, batch queue).

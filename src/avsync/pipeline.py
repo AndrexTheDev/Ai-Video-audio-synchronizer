@@ -64,6 +64,34 @@ def default_output_path(video_path: str, target_lang: str) -> str:
     return str(p.with_name(f"{p.stem}_{target_lang}_dubbed{suffix}"))
 
 
+def aggregate_calibration(rows) -> dict[str, float]:
+    """Learn chars/sec per voice from finished renders.
+
+    rows: [(key, chars, synthesized_duration, speed_used), ...] where key is
+    "voice-id|lang". Durations are normalised to 1.0x speed
+    (natural_duration = synthesized x speed_used). Lines under 20 chars are
+    ignored as too noisy; results are clamped to a sane 4-30 cps.
+    """
+    totals: dict[str, tuple[int, float]] = {}
+    for key, chars, synth_dur, speed in rows:
+        if chars < 20 or synth_dur <= 0 or speed <= 0:
+            continue
+        adj_seconds = float(synth_dur) * float(speed)
+        c, s = totals.get(key, (0, 0.0))
+        totals[key] = (c + int(chars), s + adj_seconds)
+    out: dict[str, float] = {}
+    for key, (chars, secs) in totals.items():
+        if secs > 0:
+            out[key] = round(max(4.0, min(30.0, chars / secs)), 2)
+    return out
+
+
+def pick_reference_segment(segments, speaker_id: str):
+    """Longest segment of a speaker — the best clone reference clip."""
+    candidates = [s for s in segments if s.speaker_id == speaker_id]
+    return max(candidates, key=lambda s: s.duration) if candidates else None
+
+
 class Pipeline:
     def __init__(
         self,
@@ -79,6 +107,9 @@ class Pipeline:
         self.recommendation = recommend_for(
             self.hardware.ram_total_mb, self.hardware.cpu_cores_logical
         )
+        # Learned speaking rates from the most recent render_phase call
+        # ({"voice|lang": chars/sec}); the Api persists them into Settings.
+        self.calibrations: dict[str, float] = {}
 
     # ------------------------------------------------------------------
     def _emit(self, stage: str, frac: float, msg: str) -> None:
@@ -240,10 +271,15 @@ class Pipeline:
         self.log_cb(f"Translator: {translator_name}")
 
         segments: list[Segment] = []
+        speaker_voice = {s.id: s.voice_id for s in speakers}
         for idx, (seg, em) in enumerate(zip(asr_segments, emotions)):
             self._check_cancel()
             delivery = delivery_for(em.label, em.intensity)
-            budget = char_budget(seg.end - seg.start, cfg.target_lang, delivery["speed"])
+            _voice = speaker_voice.get(speaker_labels[idx], "")
+            _cal = (cfg.calibrated_cps or {}).get(f"{_voice}|{cfg.target_lang}")
+            budget = char_budget(
+                seg.end - seg.start, cfg.target_lang, delivery["speed"], base_cps=_cal,
+            )
             src = detected_code
             if cfg.translator == "llm" and llm is not None:
                 before = [s.text for s in asr_segments[max(0, idx - 2):idx]]
@@ -335,12 +371,17 @@ class Pipeline:
         if not cfg.demo_mode:
             self._ensure_voices(job)
 
+        clone_refs: dict[str, str] = {}
+        if not cfg.demo_mode:
+            clone_refs = self._prepare_clone_refs(job, workdir)
+
         threads = self._threads(cfg)
         router = make_tts_router(threads=min(4, threads))
         fitter = TimeFitter()
         tts_dir = workdir / "tts"
         tts_dir.mkdir(parents=True, exist_ok=True)
 
+        calibration_rows: list[tuple[str, int, float, float]] = []
         total = max(1, len(job.segments))
         for idx, seg in enumerate(job.segments):
             self._check_cancel()
@@ -361,11 +402,11 @@ class Pipeline:
 
             def synth_fn(text: str, speed: float, out_path: str,
                          _voice=voice_id, _pitch=pitch, _seg=seg,
-                         _delivery=delivery) -> float:
+                         _delivery=delivery, _ref=clone_refs.get(seg.speaker_id)) -> float:
                 dur = router.synth(
                     text, _voice, speed, out_path,
                     pitch_hz=_pitch, emotion_label=_seg.emotion.label,
-                    demo=cfg.demo_mode,
+                    demo=cfg.demo_mode, reference_wav=_ref,
                 )
                 # Emotion delivery DSP for real voices (gain + gentle pitch).
                 if not cfg.demo_mode and media.find_ffmpeg():
@@ -403,10 +444,19 @@ class Pipeline:
                 if note not in seg.warnings:
                     seg.warnings.append(note)
             seg.dirty = False
+            if not cfg.demo_mode and result.synthesized_duration > 0:
+                calibration_rows.append((
+                    f"{voice_id}|{cfg.target_lang}", len(seg.target_text),
+                    result.synthesized_duration, result.speed_used,
+                ))
             frac = 0.75 + 0.15 * ((idx + 1) / total)
             self._emit("tts", frac, f"Voices: line {idx + 1}/{total} ({seg.emotion.label})")
 
         router.clear_caches()
+        self.calibrations = aggregate_calibration(calibration_rows)
+        if self.calibrations:
+            learned = ", ".join(f"{k.split('|')[0]}: {v}/s" for k, v in self.calibrations.items())
+            self.log_cb(f"Learned speaking rates for next time: {learned}")
 
         # ---- Mix ---------------------------------------------------------
         self._emit("mix", 0.92, "Mixing audio…")
@@ -473,6 +523,30 @@ class Pipeline:
             self.log_cb(msg)
             return original_wav
 
+    def _prepare_clone_refs(self, job: JobData, workdir: Path) -> dict[str, str]:
+        """Cut one reference clip per cloned speaker from their longest line."""
+        refs: dict[str, str] = {}
+        clone_speakers = [s for s in job.speakers if s.voice_id.startswith("clone:")]
+        if not clone_speakers:
+            return refs
+        asr_wav = workdir / "asr_16k.wav"
+        if not asr_wav.exists():
+            raise RuntimeError(
+                "Clone reference audio is missing (asr_16k.wav). "
+                "Please re-run Transcribe, then render again."
+            )
+        refs_dir = workdir / "refs"
+        refs_dir.mkdir(parents=True, exist_ok=True)
+        for spk in clone_speakers:
+            seg = pick_reference_segment(job.segments, spk.id)
+            if seg is None:
+                continue
+            ref = str(refs_dir / f"{spk.id}.wav")
+            media.slice_wav(str(asr_wav), seg.start, seg.end, ref, cancel=self.cancel)
+            refs[spk.id] = ref
+            self.log_cb(f"Clone reference for {spk.label}: line {seg.id} ({seg.duration:.1f}s)")
+        return refs
+
     def _ensure_voices(self, job: JobData) -> None:
         ctx = catalog.DownloadContext(
             target_lang=job.config.target_lang,
@@ -485,6 +559,17 @@ class Pipeline:
         )
         for speaker in job.speakers:
             voice_id = speaker.voice_id
+            if voice_id.startswith("clone:"):
+                comp = catalog.component_by_id("chatterbox-pack", ctx)
+                status = catalog.component_status(comp, ctx) if comp else {"installed": False}
+                if not status["installed"]:
+                    raise RuntimeError(
+                        f"Speaker {speaker.label} is set to voice cloning, but the "
+                        "Studio pack (Chatterbox) isn't installed. Download it in "
+                        "the Models tab (needs an NVIDIA GPU with at least 8 GB VRAM) "
+                        "— or pick a Piper voice for this speaker."
+                    )
+                continue
             if not voice_id:
                 raise RuntimeError(
                     f"No voice available for {catalog.LANG_NAMES.get(job.config.target_lang, job.config.target_lang)}. "

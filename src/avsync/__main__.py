@@ -117,6 +117,11 @@ def _run_cli(args, demo: bool) -> int:
         job = pipeline.transcribe_phase(cfg)
         print(f"\n{len(job.segments)} lines transcribed. Rendering…")
         out = pipeline.render_phase(job)
+        if pipeline.calibrations:
+            from . import config as _config
+
+            settings.calibrated_cps = {**(settings.calibrated_cps or {}), **pipeline.calibrations}
+            _config.save_settings(settings)
         print(f"\nDone: {out}")
         return 0
     except PipelineCancelled:

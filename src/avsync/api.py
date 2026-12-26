@@ -15,7 +15,7 @@ import threading
 import traceback
 from pathlib import Path
 
-from . import catalog, config, media
+from . import catalog, config, media, presets
 from .engines import DEMO_LINES_EN, DEMO_TRANSLATIONS, normalize_lang
 from .hardware import PROFILE_INFO, detect_hardware, recommend_for
 from .pipeline import Pipeline, PipelineCancelled, default_output_path
@@ -149,6 +149,7 @@ class Api:
                 "hardware": self._hardware.to_dict(),
                 "recommendation": self._recommendation.to_dict(),
                 "profiles": PROFILE_INFO,
+                "presets": presets.preset_list(),
                 "recommended_profile": self._recommendation.profile,
                 "settings": self.settings.to_dict(),
                 "first_run_done": bool(self._state.done),
@@ -306,6 +307,7 @@ class Api:
             loudness_lufs=float(patch.get("loudness_lufs", s.loudness_lufs)),
             whisper_model=s.whisper_model,
             demo_mode=bool(self.demo_mode or patch.get("demo_mode", False)),
+            calibrated_cps=dict(s.calibrated_cps or {}),
         )
         if not cfg.output_path and video:
             cfg.output_path = default_output_path(video, cfg.target_lang)
@@ -363,6 +365,14 @@ class Api:
                                       cancel=self._cancel, hardware=self._hardware)
                 try:
                     out = pipeline.render_phase(job)
+                    if pipeline.calibrations:
+                        merged = dict(self.settings.calibrated_cps or {})
+                        merged.update(pipeline.calibrations)
+                        self.settings.calibrated_cps = merged
+                        config.save_settings(self.settings)
+                        self._push_log(
+                            "Learned speaking rates saved — future translations will fit the timing even better."
+                        )
                     self._status.update({"running": False, "stage": "done", "progress": 1.0,
                                          "phase": "done", "output_path": out,
                                          "message": f"Done! {out}"})

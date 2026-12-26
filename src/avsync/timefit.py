@@ -34,6 +34,9 @@ class FitResult:
     path: str
     duration: float
     speed_used: float
+    # Duration of the chosen synthesis *before* any atempo stretch, at
+    # `speed_used`. Used to learn each voice's natural chars/sec.
+    synthesized_duration: float = 0.0
     stretch_factor: float = 1.0
     overflow_s: float = 0.0
     borrowed_s: float = 0.0
@@ -86,6 +89,7 @@ class TimeFitter:
                 path, duration, speed = alt_path, alt_duration, slower
                 notes.append("slowed slightly to fill the pause naturally")
 
+        synthesized_duration = float(duration)
         stretch_factor = 1.0
         if slot_duration > 0 and duration > available_end and available_end > 0:
             stretch_factor = min(MAX_STRETCH, duration / available_end)
@@ -107,6 +111,7 @@ class TimeFitter:
             path=path,
             duration=float(duration),
             speed_used=float(speed),
+            synthesized_duration=float(synthesized_duration),
             stretch_factor=float(stretch_factor),
             overflow_s=float(overflow),
             borrowed_s=float(borrowed),

@@ -73,11 +73,17 @@ def chars_per_second(lang: str) -> float:
     return BASE_CHARS_PER_SECOND * _LANG_CPS_FACTOR.get(normalize_lang(lang, "en"), 1.0)
 
 
-def char_budget(slot_seconds: float, target_lang: str, emotion_speed: float = 1.0) -> int:
-    """How many characters will fit into a time slot when spoken."""
+def char_budget(slot_seconds: float, target_lang: str, emotion_speed: float = 1.0,
+                base_cps: float | None = None) -> int:
+    """How many characters will fit into a time slot when spoken.
+
+    `base_cps` overrides the language estimate with a rate *learned* from
+    previous renders of the same voice (see pipeline calibration).
+    """
     if slot_seconds <= 0:
         return 0
-    return max(8, int(round(slot_seconds * chars_per_second(target_lang) * max(0.8, min(1.3, emotion_speed)))))
+    cps = float(base_cps) if base_cps else chars_per_second(target_lang)
+    return max(8, int(round(slot_seconds * cps * max(0.8, min(1.3, emotion_speed)))))
 
 
 def length_warning(text: str, budget: int) -> str | None:
@@ -813,13 +819,19 @@ class TtsRouter:
         self.sherpa = SherpaPiperTts(threads=threads)
         self.piper_cli = PiperCliTts()
         self.kokoro = KokoroTts()
+        self.chatterbox = ChatterboxTts()
         self.fake = FakeTts()
 
     def synth(self, text: str, voice_id: str, speed: float, out_path: str,
-              pitch_hz: float = 0.0, emotion_label: str = "neutral", demo: bool = False) -> float:
+              pitch_hz: float = 0.0, emotion_label: str = "neutral", demo: bool = False,
+              reference_wav: str | None = None) -> float:
         if demo or voice_id in ("demo-female", "demo-male", ""):
             return self.fake.synth(text, voice_id, speed, out_path,
                                    pitch_hz=pitch_hz, emotion_label=emotion_label)
+        if voice_id.startswith("clone:"):
+            return self.chatterbox.synth(
+                text, reference_wav, speed, out_path, emotion_label=emotion_label,
+            )
         voice = _VOICE_BY_ID.get(voice_id)
         if voice is not None and voice.engine == "kokoro":
             if not self.kokoro.available():
@@ -910,4 +922,121 @@ class DemucsSeparator:
             sr = 44100
         _write_wav_stereo(out_wav, music, sr)
         return out_wav
+
+
+# --------------------------------------------------------------------------
+# Studio voice cloning (optional pack, GPU) — Chatterbox
+# --------------------------------------------------------------------------
+
+class ChatterboxTts:
+    """Zero-shot cloning of the original speaker (Chatterbox, MIT weights).
+
+    Two execution modes:
+    * In-process, when `chatterbox-tts` is installed next to AVSync itself
+      (source/dev installs via the Models tab pip installer).
+    * Sidecar venv (packaged app): set AVSYNC_CHATTERBOX_PYTHON to a venv
+      python that has chatterbox-tts; synthesis runs through
+      `chatterbox_sidecar.py` (stdlib-only launcher).
+
+    Needs a CUDA GPU (8 GB VRAM minimum, 16 GB RAM recommended). On CPU with
+    no CUDA it refuses with a plain explanation.
+    """
+
+    _EXAGGERATION = {
+        "angry": 1.35, "happy": 1.25, "surprised": 1.20, "fearful": 1.15,
+        "sad": 0.70, "calm": 0.85, "neutral": 1.0,
+    }
+
+    def __init__(self):
+        self._model = None
+
+    @staticmethod
+    def _guidance() -> str:
+        return (
+            "Install the Studio clone pack in the Models tab (needs an NVIDIA "
+            "GPU with at least 8 GB VRAM and a 16 GB RAM machine), or point "
+            "AVSYNC_CHATTERBOX_PYTHON at a venv python with "
+            "`pip install chatterbox-tts`."
+        )
+
+    def available(self) -> bool:
+        if os.environ.get("AVSYNC_CHATTERBOX_PYTHON"):
+            return Path(os.environ["AVSYNC_CHATTERBOX_PYTHON"]).exists()
+        try:
+            import importlib.util
+
+            return importlib.util.find_spec("chatterbox") is not None
+        except Exception:
+            return False
+
+    def synth(self, text: str, reference_wav: str | None, speed: float, out_path: str,
+              emotion_label: str = "neutral") -> float:
+        from . import media
+
+        if not reference_wav or not Path(reference_wav).exists():
+            raise RuntimeError(
+                "Voice cloning needs a reference clip of the original speaker "
+                "(seconds of clean speech from their longest line). " + self._guidance()
+            )
+        exaggeration = self._EXAGGERATION.get(emotion_label, 1.0)
+        Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+
+        sidecar = os.environ.get("AVSYNC_CHATTERBOX_PYTHON")
+        if sidecar and Path(sidecar).exists():
+            script = Path(__file__).parent / "chatterbox_sidecar.py"
+            raw = str(out_path) + ".raw.wav"
+            proc = subprocess.run(
+                [sidecar, str(script), "--reference", str(reference_wav),
+                 "--output", raw, "--exaggeration", str(exaggeration)],
+                input=text.encode("utf-8"), capture_output=True, timeout=1800,
+            )
+            if proc.returncode != 0:
+                tail = (proc.stderr or b"").decode("utf-8", "replace")[-800:]
+                raise RuntimeError(f"Chatterbox sidecar failed: {tail}\n" + self._guidance())
+            Path(raw).replace(out_path)
+        else:
+            samples, sr = self._synth_direct(text, reference_wav, exaggeration)
+            write_wav_pcm16(out_path, samples, sr)
+
+        duration = media.wav_duration(out_path)
+        if abs(float(speed) - 1.0) > 0.03:
+            tmp = str(out_path) + ".spd.wav"
+            media.apply_audio_filter(out_path, tmp, media.atempo_chain(float(speed)))
+            Path(tmp).replace(out_path)
+            duration = media.wav_duration(out_path) or duration
+        return duration
+
+    def _synth_direct(self, text: str, reference_wav: str, exaggeration: float):
+        try:
+            from chatterbox.tts import ChatterboxTTS
+        except Exception as exc:
+            raise RuntimeError(
+                "The chatterbox-tts package is not available in this Python. " + self._guidance()
+            ) from exc
+        if self._model is None:
+            device = "cpu"
+            try:
+                import torch
+
+                if torch.cuda.is_available():
+                    device = "cuda"
+                else:
+                    raise RuntimeError(
+                        "Chatterbox cloning needs a CUDA GPU — no CUDA device "
+                        "was found. Use a Piper voice instead, or render on a "
+                        "GPU machine. " + self._guidance()
+                    )
+            except RuntimeError:
+                raise
+            except Exception:
+                pass
+            self._model = ChatterboxTTS.from_pretrained(device=device)
+        wav = self._model.generate(
+            text, audio_prompt_path=str(reference_wav), exaggeration=float(exaggeration),
+        )
+        if hasattr(wav, "squeeze"):
+            samples = wav.squeeze(0).detach().cpu().numpy().astype(np.float32)
+        else:
+            samples = np.asarray(wav, dtype=np.float32).reshape(-1)
+        return samples.reshape(-1), int(getattr(self._model, "sr", 24000))
 

@@ -131,6 +131,11 @@ async function init() {
   $("#embedSubs").checked = BOOT.settings.embed_subtitles !== false;
   $("#diarizationChk").checked = BOOT.settings.diarization !== false;
   $("#emotionHdChk").checked = BOOT.settings.emotion_hd !== false;
+  ["bgMode", "translatorSel", "embedSubs", "diarizationChk", "emotionHdChk"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener("change", clearPresetVisual);
+  });
+  renderCalibration();
 
   renderModels();
   renderRecent();
@@ -152,6 +157,58 @@ function updateEmotionHdState() {
   if (hd && el) el.textContent = hd.installed ? "SenseVoice HD labels are active ✓" : "Tip: the Emotion HD pack (Models tab) makes labels smarter for EN/ZH/JA/KO audio.";
 }
 
+let applyingPreset = false;
+function renderPresets() {
+  const row = $("#presetRow");
+  if (!row || !BOOT) return;
+  const current = (BOOT.settings && BOOT.settings.preset) || "standard";
+  row.innerHTML = (BOOT.presets || []).map((p) =>
+    `<button type="button" class="preset-chip ${p.id === current ? "active" : ""}" data-preset="${p.id}" title="${esc(p.description)}">
+      <span class="p-icon">${p.icon}</span><span class="p-label">${esc(p.label)}</span><span class="p-desc">${esc(p.description)}</span>
+    </button>`).join("");
+  row.querySelectorAll("[data-preset]").forEach((b) => b.addEventListener("click", () => applyPreset(b.dataset.preset)));
+}
+async function applyPreset(name) {
+  const p = (BOOT.presets || []).find((x) => x.id === name);
+  if (!p) return;
+  const v = p.values;
+  applyingPreset = true;
+  if (v.profile) { selectedProfile = v.profile; paintCreateProfiles(); }
+  if (v.background_mode) $("#bgMode").value = v.background_mode;
+  if (v.translator) $("#translatorSel").value = v.translator;
+  if (typeof v.embed_subtitles === "boolean") $("#embedSubs").checked = v.embed_subtitles;
+  if (typeof v.diarization === "boolean") $("#diarizationChk").checked = v.diarization;
+  if (typeof v.emotion_hd === "boolean") $("#emotionHdChk").checked = v.emotion_hd;
+  const patch = { preset: name, loudness_lufs: v.loudness_lufs, background_mode: v.background_mode, translator: v.translator, embed_subtitles: v.embed_subtitles, diarization: v.diarization, emotion_hd: v.emotion_hd, profile: v.profile };
+  await callApi("save_settings", { patch }, [patch]);
+  BOOT.settings = { ...(BOOT.settings || {}), ...patch };
+  if (v.loudness_lufs != null) $("#setLoudness").value = String(v.loudness_lufs);
+  applyingPreset = false;
+  renderPresets();
+  toast(`${p.icon} ${p.label} preset applied.`);
+}
+function clearPresetVisual() {
+  if (applyingPreset) return;
+  $$("#presetRow .preset-chip").forEach((c) => c.classList.remove("active"));
+}
+function renderCalibration() {
+  const el = $("#calibrationInfo");
+  if (!el || !BOOT) return;
+  const cal = (BOOT.settings && BOOT.settings.calibrated_cps) || {};
+  const entries = Object.entries(cal);
+  el.innerHTML = entries.length
+    ? "🎚️ Learned speaking rates (used to fit translations to the timing):<br>" +
+      entries.map(([k, v]) => `• ${esc((k.split("|")[0] || k))} (${esc(k.split("|")[1] || "")}) — ${v} chars/s`).join("<br>")
+    : "🎚️ Learned speaking rates will appear here after your first render — AVSync tunes future translations to each voice's natural speed.";
+}
+function paintCreateProfiles() {
+  if (!BOOT) return;
+  renderProfileCards($("#profileCards"), selectedProfile, (p) => {
+    selectedProfile = p;
+    callApi("save_settings", { patch: { profile: p } }, [{ profile: p }]);
+    paintCreateProfiles();
+  });
+}
 function renderProfileCards(container, current, onPick) {
   const order = ["light", "balanced", "quality"];
   container.innerHTML = order.map((key) => {
@@ -306,6 +363,10 @@ function voiceOptionsFor(speaker) {
   }
   html += pool.map((v) =>
     `<option value="${esc(v.id)}" ${v.id === speaker.voice_id ? "selected" : ""}>${esc(v.display)}${v.engine === "kokoro" ? " · Kokoro pack" : ""}</option>`).join("");
+  const cloneId = `clone:${speaker.id}`;
+  const cloneComp = (BOOT.components || []).find((c) => c.id === "chatterbox-pack");
+  const cloneInstalled = !!(cloneComp && cloneComp.installed);
+  html += `<option value="${esc(cloneId)}" ${speaker.voice_id === cloneId ? "selected" : ""} ${cloneInstalled ? "" : "disabled"}>🎙️ Clone original voice (Studio pack${cloneInstalled ? "" : " — download in Models"})</option>`;
   if (!html) html = `<option value="${esc(speaker.voice_id)}">${esc(speaker.voice_id || "(none — download in Models)")}</option>`;
   return html;
 }
@@ -723,19 +784,6 @@ $("#wizNext").addEventListener("click", async () => {
 let bootStarted = false;
 let bootRetries = 0;
 async function boot() {
-  if (bootStarted) return;
-  bootStarted = true;
-  try {
-    await init();
-  } catch (e) {
-    bootStarted = false;
-    if (++bootRetries < 8) setTimeout(boot, 700);
-    else toast("Could not start the app backend: " + e, true);
-  }
-}
-window.addEventListener("pywebviewready", boot);
-document.addEventListener("DOMContentLoaded", () => setTimeout(boot, 400));
-nction boot() {
   if (bootStarted) return;
   bootStarted = true;
   try {
