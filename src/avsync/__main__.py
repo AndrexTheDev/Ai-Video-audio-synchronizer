@@ -41,6 +41,26 @@ def main(argv: list[str] | None = None) -> int:
     config.apply_env_defaults()
     demo = bool(args.demo or os.environ.get("AVSYNC_DEMO") == "1")
 
+    if os.environ.get("AVSYNC_SMOKE_CHECK"):
+        # CI smoke mode (used by the Windows GitHub runner): verify the
+        # packaged exe starts, detects hardware, then exit BEFORE any GUI.
+        import avsync as _pkg
+        from .hardware import detect_hardware, recommend_for
+
+        _hw = detect_hardware()
+        _rec = recommend_for(_hw.ram_total_mb, _hw.cpu_cores_logical)
+        _report = {
+            "version": _pkg.__version__,
+            "executable": sys.argv[0],
+            "hardware": _hw.to_dict(),
+            "recommendation": _rec.to_dict(),
+        }
+        _out = config.app_data_dir() / "smoke-check.json"
+        _out.parent.mkdir(parents=True, exist_ok=True)
+        _out.write_text(json.dumps(_report, indent=2), encoding="utf-8")
+        print(f"Smoke check written to {_out}")
+        return 0
+
     if args.check:
         from .hardware import detect_hardware, recommend_for
 
