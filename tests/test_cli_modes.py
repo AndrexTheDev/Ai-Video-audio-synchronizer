@@ -98,3 +98,26 @@ def test_install_voice_already_installed_short_circuits(home):
     assert report["ok"] is True
     assert report["voice_id"] == "de_DE-thorsten-medium"
     assert "model.onnx" in report["files"]
+
+
+def test_main_runs_as_toplevel_script_like_in_exe(home):
+    """Regression guard: PyInstaller runs __main__.py without package
+    context, where relative imports die ('attempted relative import
+    with no known parent package'). Reproduce that execution mode:
+    run the file directly as a script with src/ on PYTHONPATH."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    repo = Path(__file__).resolve().parent.parent
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(repo / "src")
+    env["AVSYNC_HOME"] = str(home)
+    proc = subprocess.run(
+        [sys.executable, str(repo / "src" / "avsync" / "__main__.py"), "--check"],
+        capture_output=True, text=True, timeout=60, env=env,
+    )
+    assert proc.returncode == 0, proc.stderr
+    report = json.loads(proc.stdout)
+    assert "hardware" in report and "recommendation" in report

@@ -24,11 +24,21 @@ def main(argv: list[str] | None = None) -> int:
     if os.environ.get("AVSYNC_TRACE"):
         # Diagnostic aid (support/CI): periodically dump all thread stacks
         # to stderr so a hung start shows exactly where it is stuck.
-        # Inert unless AVSYNC_TRACE is set.
+        # Inert unless AVSYNC_TRACE is set. A daemon thread is used on
+        # purpose: faulthandler's own repeating timer is non-daemon and
+        # would keep a finished/crashed process alive forever.
         import faulthandler
+        import threading
+        import time
 
         faulthandler.enable()
-        faulthandler.dump_traceback_later(10, repeat=True)
+
+        def _trace_loop() -> None:
+            while True:
+                time.sleep(10)
+                faulthandler.dump_traceback()
+
+        threading.Thread(target=_trace_loop, daemon=True, name="avsync-trace").start()
 
     parser = argparse.ArgumentParser(prog="avsync", description="AI Video Audio Synchronizer")
     parser.add_argument("--gui", action="store_true", help="desktop GUI (default)")
@@ -49,7 +59,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--background", default="voice_only", choices=["voice_only", "duck", "music"])
     args = parser.parse_args(argv)
 
-    from . import config
+    # Absolute imports on purpose: PyInstaller runs this file as a
+    # top-level __main__ without package context, where relative imports
+    # fail ("attempted relative import with no known parent package").
+    from avsync import config
 
     config.apply_env_defaults()
     demo = bool(args.demo or os.environ.get("AVSYNC_DEMO") == "1")
@@ -58,7 +71,7 @@ def main(argv: list[str] | None = None) -> int:
         # CI smoke mode (used by the Windows GitHub runner): verify the
         # packaged exe starts, detects hardware, then exit BEFORE any GUI.
         import avsync as _pkg
-        from .hardware import detect_hardware, recommend_for
+        from avsync.hardware import detect_hardware, recommend_for
 
         _hw = detect_hardware()
         _rec = recommend_for(_hw.ram_total_mb, _hw.cpu_cores_logical)
@@ -81,7 +94,7 @@ def main(argv: list[str] | None = None) -> int:
         return _run_synth_check(args.synth_check)
 
     if args.check:
-        from .hardware import detect_hardware, recommend_for
+        from avsync.hardware import detect_hardware, recommend_for
 
         hw = detect_hardware()
         rec = recommend_for(hw.ram_total_mb, hw.cpu_cores_logical)
@@ -91,7 +104,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cli_video:
         return _run_cli(args, demo)
 
-    from .api import Api, serve_dev
+    from avsync.api import Api, serve_dev
 
     api = Api(demo_mode=demo)
 
@@ -133,7 +146,7 @@ def _run_install_voice(voice_id: str) -> int:
     """
     import threading
 
-    from . import catalog, config
+    from avsync import catalog, config
 
     ctx = catalog.DownloadContext(target_lang="de", profile="balanced")
     comp = catalog.component_by_id(f"voice-{voice_id}", ctx)
@@ -184,9 +197,9 @@ def _run_synth_check(voice_id: str) -> int:
     """
     import numpy as np
 
-    from . import catalog, config
-    from .emotion import read_wav_pcm16
-    from .engines import SherpaPiperTts
+    from avsync import catalog, config
+    from avsync.emotion import read_wav_pcm16
+    from avsync.engines import SherpaPiperTts
 
     report: dict = {"ok": False, "voice_id": voice_id}
     try:
@@ -228,9 +241,9 @@ def _run_synth_check(voice_id: str) -> int:
 
 
 def _run_cli(args, demo: bool) -> int:
-    from .api import Api
-    from .pipeline import Pipeline, PipelineCancelled, default_output_path
-    from .segments import JobConfig
+    from avsync.api import Api
+    from avsync.pipeline import Pipeline, PipelineCancelled, default_output_path
+    from avsync.segments import JobConfig
 
     settings = Api(demo_mode=demo).settings
     cfg = JobConfig(
@@ -259,7 +272,7 @@ def _run_cli(args, demo: bool) -> int:
         print(f"\n{len(job.segments)} lines transcribed. Rendering…")
         out = pipeline.render_phase(job)
         if pipeline.calibrations:
-            from . import config as _config
+            from avsync import config as _config
 
             settings.calibrated_cps = {**(settings.calibrated_cps or {}), **pipeline.calibrations}
             _config.save_settings(settings)
