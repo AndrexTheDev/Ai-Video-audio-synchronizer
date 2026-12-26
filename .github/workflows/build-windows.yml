@@ -55,22 +55,21 @@ jobs:
           $f = Join-Path $env:LOCALAPPDATA "AVSync\smoke-check.json"
           if (Test-Path $f) { Remove-Item $f -Force }
           $p = Start-Process -FilePath "dist\AVSync\AVSync.exe" -PassThru
-          $deadline = (Get-Date).AddSeconds(300)
-          $lastLog = Get-Date
-          while ((Get-Date) -lt $deadline -and -not (Test-Path $f)) {
+          $deadline = (Get-Date).AddSeconds(180)
+          while ((Get-Date) -lt $deadline -and -not (Test-Path $f) -and -not $p.HasExited) {
             Start-Sleep -Seconds 5
-            if ($p.HasExited) { break }
-            if (((Get-Date) - $lastLog).TotalSeconds -ge 30) {
-              $lastLog = Get-Date
-              try { $cpu = (Get-Process -Id $p.Id -ErrorAction Stop).CPU } catch { $cpu = -1 }
-              Write-Host "still waiting... exited=$($p.HasExited) cpu=$cpu s"
-            }
           }
+          $diag = ""
+          try {
+            $proc = Get-Process -Id $p.Id -ErrorAction Stop
+            $mods = ($proc.Modules | ForEach-Object { $_.ModuleName }) -join ","
+            $diag = "cpu=$([math]::Round($proc.CPU,1))s ws=$([math]::Round($proc.WorkingSet64/1MB))MB modules=$mods"
+          } catch { $diag = "process info unavailable: $_" }
           if (Test-Path $f) {
             Write-Host "smoke-check.json created:"
             Get-Content $f
           } else {
-            Write-Host "::error::AVSync.exe did not create smoke-check.json in time (pid $($p.Id), exited=$($p.HasExited), exitcode=$($p.ExitCode))"
+            Write-Host "::error::AVSync.exe smoke failed. exited=$($p.HasExited) $diag"
           }
           if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
           if (-not (Test-Path $f)) { throw "smoke check failed" }
