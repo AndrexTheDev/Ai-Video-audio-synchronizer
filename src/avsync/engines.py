@@ -682,10 +682,12 @@ class SherpaPiperTts:
     def synth(self, text: str, voice_id: str, speed: float, out_path: str) -> float:
         tts = self._tts(voice_id)
         try:
-            # sherpa-onnx >= 2.0 renamed the rate parameter to speed.
-            audio = tts.generate(text, sid=0, speed=float(speed))
-        except TypeError:
             audio = tts.generate(text, sid=0, rate=float(speed))
+        except TypeError:
+            # sherpa-onnx >= 2.0 renamed rate -> speed (requirements pin
+            # <2.0 because 2.x native Piper handling changed incompatibly;
+            # this fallback only matters for manual 2.x installs).
+            audio = tts.generate(text, sid=0, speed=float(speed))
         samples = np.asarray(audio.samples, dtype=np.float32)
         sr = int(audio.sample_rate)
         Path(out_path).parent.mkdir(parents=True, exist_ok=True)
