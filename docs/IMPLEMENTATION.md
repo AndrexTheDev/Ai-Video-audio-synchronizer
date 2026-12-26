@@ -235,6 +235,27 @@ Bundled-vs-downloaded core items are represented honestly in the UI
   from the Windows registry with a thread timeout (no PowerShell/WMI
   subprocesses at start), after the CI runner showed WMI lookups can
   stall for minutes.
+* **Packaging startup bug found by CI**: PyInstaller runs `__main__.py`
+  without package context, so its relative imports crashed the exe on
+  launch (`attempted relative import with no known parent package` —
+  caught via an `AVSYNC_TRACE` faulthandler stack dump). All imports in
+  `__main__.py` are absolute now, with a regression test that executes
+  the file as a plain script. sherpa-onnx is pinned `<2.0`: 2.x renamed
+  `generate(rate=)`→`speed=` and rejects Piper models natively
+  ("sampling rate not specified").
+
+### Implemented in v0.4 (full dub in CI)
+
+* **Generic headless installer**: `--install-component <id>` runs any
+  catalog component through the wizard download path and writes
+  `install-component.json` (voice installs keep their own report).
+* **End-to-end CI dub**: the Windows job stages BtbN ffmpeg, Whisper
+  tiny, Argos EN→DE and an English Piper voice through the packaged
+  exe, generates a demo video with *real synthesized English speech*
+  (`scripts/make_demo_video.py` Piper mode; tone-burst fallback when
+  no voice is present), then dubs it headlessly (`--cli-video`):
+  EN speech → Whisper → Argos → German Piper → mux, verified by an
+  ffprobe audio-stream check on the output.
 * Roadmap (next): batch queue (multiple videos per run), laughter tags
   via Supertonic if maintenance resumes, optional Vulkan acceleration
   toggle for iGPUs with ≥16 GB.

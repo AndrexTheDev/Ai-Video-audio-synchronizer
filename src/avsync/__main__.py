@@ -49,6 +49,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--check", action="store_true", help="print hardware report and exit")
     parser.add_argument("--install-voice", metavar="VOICE_ID",
                         help="download + install one voice (catalog id, e.g. de_DE-thorsten-medium), then exit")
+    parser.add_argument("--install-component", metavar="COMPONENT_ID",
+                        help="download + install any catalog component (e.g. ffmpeg, asr-model), then exit")
     parser.add_argument("--synth-check", metavar="VOICE_ID", nargs="?", const="",
                         help="synthesize a test line with an installed voice and verify audible output, then exit")
     parser.add_argument("--cli-video", metavar="VIDEO", help="transcribe + render a video headlessly")
@@ -89,6 +91,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.install_voice:
         return _run_install_voice(args.install_voice)
+
+    if args.install_component:
+        return _run_install_component(args.install_component, profile=args.profile)
 
     if args.synth_check is not None:
         return _run_synth_check(args.synth_check)
@@ -138,35 +143,29 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def _run_install_voice(voice_id: str) -> int:
-    """Headless voice download through the same catalog path as the wizard.
+def _install_component_headless(comp, ctx, report_name: str, report_fields: dict,
+                                files_dir) -> int:
+    """Shared headless install flow: status -> download -> mark -> JSON report.
 
-    Used by the Windows CI job to prove the real download/extract/flatten
-    pipeline works in the packaged exe, and handy for scripting installs.
+    Returns 0 on success (or already installed), 1 on install failure.
+    The unknown-component case (2) is handled by the callers.
     """
     import threading
 
     from avsync import catalog, config
 
-    ctx = catalog.DownloadContext(target_lang="de", profile="balanced")
-    comp = catalog.component_by_id(f"voice-{voice_id}", ctx)
-    if comp is None:
-        print(f"Unknown voice id: {voice_id!r}", file=sys.stderr)
-        print("Known ids:", ", ".join(v.id for v in catalog.ALL_VOICES), file=sys.stderr)
-        return 2
-    report_path = config.app_data_dir() / "install-voice.json"
+    report_path = config.app_data_dir() / report_name
 
     def _write_report(ok: bool, error: str = "") -> None:
-        voice_dir = config.voices_dir() / voice_id
-        files = sorted(p.name for p in voice_dir.glob("*")) if voice_dir.exists() else []
-        _report = {"ok": ok, "voice_id": voice_id, "error": error, "files": files}
+        files = sorted(p.name for p in files_dir.glob("*")) if files_dir and files_dir.exists() else []
+        _report = {**report_fields, "ok": ok, "error": error, "files": files}
         report_path.parent.mkdir(parents=True, exist_ok=True)
         report_path.write_text(json.dumps(_report, indent=2), encoding="utf-8")
         print(json.dumps(_report, indent=2))
 
     status = catalog.component_status(comp, ctx)
     if status["installed"]:
-        print(f"Voice {voice_id} is already installed.")
+        print(f"Component {comp.id} is already installed.")
         _write_report(True)
         return 0
 
@@ -179,13 +178,60 @@ def _run_install_voice(voice_id: str) -> int:
         path = manager.install(comp, ctx)
     except Exception as exc:
         msg = f"{type(exc).__name__}: {exc}"
-        print(f"\nVoice install failed: {msg}", file=sys.stderr)
+        print(f"\nInstall failed for {comp.id}: {msg}", file=sys.stderr)
         _write_report(False, msg)
         return 1
     config.mark_component_installed(comp.id, path)
-    print(f"\nVoice {voice_id} installed to {path or config.voices_dir() / voice_id}")
+    print(f"\nComponent {comp.id} installed to {path or files_dir}")
     _write_report(True)
     return 0
+
+
+def _run_install_voice(voice_id: str) -> int:
+    """Headless voice download through the same catalog path as the wizard.
+
+    Used by the Windows CI job to prove the real download/extract/flatten
+    pipeline works in the packaged exe, and handy for scripting installs.
+    """
+    from avsync import catalog, config
+
+    ctx = catalog.DownloadContext(target_lang="de", profile="balanced")
+    comp = catalog.component_by_id(f"voice-{voice_id}", ctx)
+    if comp is None:
+        print(f"Unknown voice id: {voice_id!r}", file=sys.stderr)
+        print("Known ids:", ", ".join(v.id for v in catalog.ALL_VOICES), file=sys.stderr)
+        return 2
+    return _install_component_headless(
+        comp, ctx, "install-voice.json", {"voice_id": voice_id},
+        files_dir=config.voices_dir() / voice_id,
+    )
+
+
+def _run_install_component(component_id: str, profile: str = "balanced") -> int:
+    """Headless install of any catalog component (ffmpeg, asr-model, ...).
+
+    The Windows CI job uses this to stage the real ffmpeg binary and the
+    Whisper tiny model through the exact wizard paths before the
+    end-to-end dubbing proof. Writes install-component.json.
+    """
+    from avsync import catalog, config
+
+    ctx = catalog.DownloadContext(target_lang="de", profile=profile)
+    comp = catalog.component_by_id(component_id, ctx)
+    if comp is None:
+        print(f"Unknown component id: {component_id!r}", file=sys.stderr)
+        print("Known ids:", ", ".join(c.id for c in catalog.all_components(ctx)), file=sys.stderr)
+        return 2
+    if comp.id == "ffmpeg":
+        files_dir = config.components_dir() / "ffmpeg"
+    elif comp.id == "asr-model":
+        files_dir = config.hf_cache_dir() / "hub"
+    else:
+        files_dir = None
+    return _install_component_headless(
+        comp, ctx, "install-component.json", {"component_id": comp.id},
+        files_dir=files_dir,
+    )
 
 
 def _run_synth_check(voice_id: str) -> int:

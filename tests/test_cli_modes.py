@@ -121,3 +121,18 @@ def test_main_runs_as_toplevel_script_like_in_exe(home):
     assert proc.returncode == 0, proc.stderr
     report = json.loads(proc.stdout)
     assert "hardware" in report and "recommendation" in report
+
+
+def test_install_component_unknown_id(home):
+    code = cli.main(["--install-component", "gibt-es-nicht"])
+    assert code == 2
+
+
+def test_install_component_known_ids_include_core(home):
+    # The dispatch must resolve real catalog components (ffmpeg used by CI);
+    # an unknown id listing proves the known set without any downloads.
+    from avsync import catalog
+
+    ctx = catalog.DownloadContext(target_lang="de", profile="light")
+    ids = {c.id for c in catalog.all_components(ctx)}
+    assert {"ffmpeg", "asr-model", "voice-de_DE-thorsten-medium"} <= ids

@@ -240,6 +240,84 @@ jobs:
           if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
           if (-not $ok) { throw "synth check failed" }
           Write-Host "Real-voice synthesis verified."
+      - name: Stage real components via EXE (ffmpeg + Whisper tiny + Argos + EN voice)
+        shell: pwsh
+        timeout-minutes: 25
+        run: |
+          # Stage everything the end-to-end dub needs through the exe's own
+          # catalog paths: BtbN ffmpeg, Whisper tiny (light profile), Argos
+          # EN->DE, and an English Piper voice for the spoken demo.
+          function Install-ViaExe($label, $exeArgs, $reportName) {
+            $report = Join-Path $env:LOCALAPPDATA "AVSync\$reportName"
+            if (Test-Path $report) { Remove-Item $report -Force }
+            $p = Start-Process -FilePath "dist\AVSync\AVSync.exe" -ArgumentList $exeArgs -PassThru
+            $deadline = (Get-Date).AddSeconds(600)
+            while ((Get-Date) -lt $deadline -and -not (Test-Path $report) -and -not $p.HasExited) { Start-Sleep -Seconds 5 }
+            $ok = $false
+            if (Test-Path $report) {
+              $raw = Get-Content $report -Raw
+              $ok = ($raw -match '"ok":\s*true')
+              if (-not $ok) {
+                try { $errVal = ($raw | ConvertFrom-Json).error } catch { $errVal = "(unparsable)" }
+                Write-Host "::error::$label failed: $errVal"
+              }
+            } else {
+              Write-Host "::error::$label produced no report (exited=$($p.HasExited))"
+            }
+            if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+            if (-not $ok) { throw "$label failed" }
+            Write-Host "$label installed."
+          }
+          Install-ViaExe "ffmpeg" @("--install-component", "ffmpeg") "install-component.json"
+          Install-ViaExe "whisper-tiny" @("--install-component", "asr-model", "--profile", "light") "install-component.json"
+          Install-ViaExe "argos-en-de" @("--install-component", "argos-en-de") "install-component.json"
+          Install-ViaExe "en-voice-amy" @("--install-voice", "en_US-amy-medium") "install-voice.json"
+      - name: Generate spoken demo video
+        shell: pwsh
+        timeout-minutes: 8
+        run: |
+          # With the EN voice staged, the script synthesizes real English
+          # speech as the audio track (Whisper-understandable) instead of
+          # tone bursts.
+          $env:AVSYNC_HOME = "$env:LOCALAPPDATA\AVSync"
+          python scripts\make_demo_video.py
+          if ($LASTEXITCODE -ne 0) { throw "demo generation failed" }
+          if (-not (Test-Path "demo\sample.mp4")) { throw "demo\sample.mp4 was not generated" }
+          Write-Host "Demo video ready: $((Get-Item demo\sample.mp4).Length) bytes"
+      - name: Dub demo end-to-end via EXE (Whisper + Argos + Piper)
+        shell: pwsh
+        timeout-minutes: 18
+        run: |
+          # The full real pipeline inside the packaged exe:
+          # EN speech -> Whisper tiny -> Argos EN->DE -> Piper DE -> mux.
+          $out = "demo\sample_de_dubbed.mp4"
+          if (Test-Path $out) { Remove-Item $out -Force }
+          $p = Start-Process -FilePath "dist\AVSync\AVSync.exe" -ArgumentList @("--cli-video", "demo\sample.mp4", "--target", "de", "--profile", "light") -PassThru
+          $deadline = (Get-Date).AddSeconds(720)
+          while ((Get-Date) -lt $deadline -and -not $p.HasExited) {
+            Start-Sleep -Seconds 5
+            if ((Test-Path $out) -and ((Get-Item $out).Length -gt 200000) -and $p.HasExited) { break }
+          }
+          # The process should exit on its own when the dub is done; give it
+          # a short grace window after the output appears.
+          $grace = (Get-Date).AddSeconds(60)
+          while ((Get-Date) -lt $grace -and -not $p.HasExited -and (Test-Path $out)) { Start-Sleep -Seconds 3 }
+          $ok = $false
+          if ((Test-Path $out) -and ((Get-Item $out).Length -gt 200000)) {
+            $ffprobe = Get-ChildItem (Join-Path $env:LOCALAPPDATA "AVSync\components\ffmpeg") -Recurse -Filter "ffprobe.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+            $audio = ""
+            if ($ffprobe) { $audio = (& $ffprobe.FullName -v error -select_streams a -show_entries stream=codec_name -of csv=p=0 $out) -join ',' }
+            Write-Host "Output: $((Get-Item $out).Length) bytes, audio streams: $audio"
+            $ok = ($audio -match '\S')
+            if (-not $ok) { Write-Host "::error::Dubbed output has no audio stream" }
+          } else {
+            $listing = (Get-ChildItem "demo" -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name) ($($_.Length))" }) -join ','
+            $jobInfo = (Get-ChildItem (Join-Path $env:LOCALAPPDATA "AVSync\jobs") -Recurse -Depth 2 -ErrorAction SilentlyContinue | Select-Object -First 20 | ForEach-Object { "$($_.Name) ($($_.Length))" }) -join ','
+            Write-Host "::error::End-to-end dub failed. exited=$($p.HasExited) demo/: $listing jobs/: $jobInfo"
+          }
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+          if (-not $ok) { throw "end-to-end dub failed" }
+          Write-Host "End-to-end dub verified: EN speech -> DE dubbed video with audio track."
       - name: Zip portable app
         run: Compress-Archive -Path dist\AVSync -DestinationPath AVSync-windows.zip
       - uses: actions/upload-artifact@v4

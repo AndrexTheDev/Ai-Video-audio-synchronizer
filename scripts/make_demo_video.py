@@ -1,8 +1,13 @@
-"""Generate demo/sample.mp4 (test pattern + speech-like tone bursts).
+"""Generate demo/sample.mp4 (test pattern + speech).
 
-Used by the demo project so the Review/Render flow can be tried without any
-AI models. Requires an ffmpeg binary (system PATH, AVSYNC_FFMPEG, or the
-dev-only imageio-ffmpeg wheel). The app also generates this file on demand.
+If an English Piper voice is installed (app-data voices dir), real spoken
+English sentences are synthesized as the audio track - that makes the file
+a true end-to-end probe for CI (Whisper understands it). Otherwise it
+falls back to speech-like tone bursts, which is enough for the UI demo.
+
+Used by the demo project so the Review/Render flow can be tried without
+any AI models. Requires an ffmpeg binary (system PATH, AVSYNC_FFMPEG, the
+app-data component download, or the dev-only imageio-ffmpeg wheel).
 """
 
 from __future__ import annotations
@@ -16,18 +21,19 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from avsync import media  # noqa: E402
-from avsync.emotion import write_wav_pcm16  # noqa: E402
+from avsync.emotion import read_wav_pcm16, write_wav_pcm16  # noqa: E402
+
+EN_SENTENCES = [
+    "Hello. Welcome to this demonstration.",
+    "Today we will show how automatic dubbing works.",
+    "The original speaker is talking in English.",
+    "Now the voice will be translated into German.",
+]
+EN_VOICES = ["en_US-amy-medium", "en_US-lessac-medium"]
 
 
-def main() -> int:
-    ffmpeg = media.find_ffmpeg()
-    if not ffmpeg:
-        print("No ffmpeg found (install ffmpeg or pip install imageio-ffmpeg).", file=sys.stderr)
-        return 1
-    out = Path(__file__).resolve().parents[1] / "demo" / "sample.mp4"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    wav = out.with_suffix(".wav")
-
+def _tone_burst_track(wav: Path) -> float:
+    """Original fallback: speech-like tone bursts. Returns duration."""
     sr = 44100
     total = 34.0
     audio = np.zeros(int(total * sr), dtype=np.float32)
@@ -51,10 +57,62 @@ def main() -> int:
         a = int(start * sr)
         audio[a:a + n] += (sig * env * amp * 0.3).astype(np.float32)
     write_wav_pcm16(str(wav), audio, sr)
+    return total
+
+
+def _spoken_track(wav: Path) -> float | None:
+    """Real English speech via an installed Piper voice, or None.
+
+    Returns the track duration in seconds. Any failure (no voice, no
+    sherpa-onnx, mixed sample rates) returns None -> tone-burst fallback.
+    """
+    try:
+        from avsync.engines import SherpaPiperTts
+
+        tts = SherpaPiperTts(threads=2)
+        voice = next((v for v in EN_VOICES if tts.available(v)), None)
+        if voice is None:
+            return None
+        parts: list[np.ndarray] = []
+        sr: int | None = None
+        for i, sentence in enumerate(EN_SENTENCES):
+            seg = wav.with_name(f"_seg{i}.wav")
+            tts.synth(sentence, voice, 1.0, str(seg))
+            samples, seg_sr = read_wav_pcm16(str(seg))
+            seg.unlink(missing_ok=True)
+            if sr is None:
+                sr = seg_sr
+            elif seg_sr != sr:
+                return None  # mixed rates: keep it simple, use fallback
+            parts.append(np.asarray(samples, dtype=np.float32).reshape(-1) / 32768.0)
+        gap = np.zeros(int(0.8 * sr), dtype=np.float32)
+        lead = np.zeros(int(0.6 * sr), dtype=np.float32)
+        track = np.concatenate([lead, gap.join(parts), np.zeros(int(0.7 * sr), dtype=np.float32)])
+        write_wav_pcm16(str(wav), track, sr)
+        return len(track) / sr
+    except Exception as exc:  # never let demo generation fail on the extra path
+        print(f"Spoken track unavailable ({exc}); using tone bursts.", file=sys.stderr)
+        return None
+
+
+def main() -> int:
+    ffmpeg = media.find_ffmpeg()
+    if not ffmpeg:
+        print("No ffmpeg found (install ffmpeg or pip install imageio-ffmpeg).", file=sys.stderr)
+        return 1
+    out = Path(__file__).resolve().parents[1] / "demo" / "sample.mp4"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    wav = out.with_suffix(".wav")
+
+    duration = _spoken_track(wav)
+    if duration is None:
+        duration = _tone_burst_track(wav)
+    else:
+        print(f"Spoken demo track ({duration:.1f}s) written.")
 
     cmd = [
         str(ffmpeg), "-y",
-        "-f", "lavfi", "-i", "testsrc=duration=34:size=640x360:rate=24",
+        "-f", "lavfi", "-i", f"testsrc=duration={duration:.2f}:size=640x360:rate=24",
         "-i", str(wav),
         "-shortest", "-c:v", "mpeg4", "-c:a", "aac", str(out),
     ]
