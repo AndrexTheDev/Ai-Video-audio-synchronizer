@@ -1,20 +1,34 @@
 # -*- mode: python ; coding: utf-8 -*-
 """PyInstaller spec for the Windows app (onedir, no console).
 
-Build on Windows:  packaging\build_windows.bat   (or see README)
+Build on Windows:  packaging\\build_windows.bat   (or see README)
 collect_all() pulls the native libraries/data of the AI runtimes
 (ctranslate2, sherpa-onnx, faster-whisper, Argos) and pywebview.
 Models/voices are NOT bundled — the first-run wizard downloads them.
+
+NOTE: All paths are resolved against SPECPATH (the directory containing
+this file). PyInstaller >= 6 resolves relative spec paths against the
+spec directory, not the process CWD, so "src/..." would silently point
+to packaging/src/... and the build would fail.
 """
 
+import os
+
 from PyInstaller.utils.hooks import collect_all
+
+SPEC_DIR = os.path.abspath(SPECPATH)                           # .../packaging
+REPO_ROOT = os.path.dirname(SPEC_DIR)                          # repo root
+SRC_DIR = os.path.join(REPO_ROOT, "src")
+ENTRY = os.path.join(SRC_DIR, "avsync", "__main__.py")
+UI_DIR = os.path.join(SRC_DIR, "avsync", "ui")
+SIDECAR = os.path.join(SRC_DIR, "avsync", "chatterbox_sidecar.py")
 
 datas = []
 binaries = []
 hiddenimports = [
     "avsync.api", "avsync.pipeline", "avsync.engines", "avsync.catalog",
     "avsync.emotion", "avsync.media", "avsync.timefit", "avsync.segments",
-    "avsync.hardware", "avsync.config",
+    "avsync.hardware", "avsync.config", "avsync.presets",
 ]
 
 for pkg in ("faster_whisper", "ctranslate2", "sherpa_onnx", "argostranslate", "pywebview"):
@@ -26,11 +40,15 @@ for pkg in ("faster_whisper", "ctranslate2", "sherpa_onnx", "argostranslate", "p
     except Exception as exc:  # pragma: no cover - build-time only
         print(f"WARN: collect_all({pkg}) failed: {exc}")
 
-datas += [("src/avsync/ui", "avsync/ui")]
+datas += [(UI_DIR, "avsync/ui")]
+# The Chatterbox sidecar is launched as a real file by a sidecar venv
+# python (see engines.ChatterboxTts), so it must exist on disk in the bundle.
+if os.path.exists(SIDECAR):
+    datas += [(SIDECAR, "avsync")]
 
 a = Analysis(
-    ["src/avsync/__main__.py"],
-    pathex=["src"],
+    [ENTRY],
+    pathex=[SRC_DIR],
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,

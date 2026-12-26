@@ -25,7 +25,21 @@ jobs:
       - name: Run tests (fake engines, no model downloads)
         run: python -m pytest -q
       - name: Build with PyInstaller
-        run: pyinstaller packaging\AVSync.spec --noconfirm --clean
+        shell: pwsh
+        run: |
+          pyinstaller packaging\AVSync.spec --noconfirm --clean 2>&1 | Tee-Object -FilePath pyinstaller.log
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error::PyInstaller build failed. Last log lines:"
+            Get-Content pyinstaller.log -Tail 80
+            exit 1
+          }
+      - name: Upload PyInstaller log (on failure)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pyinstaller-log
+          path: pyinstaller.log
+          if-no-files-found: ignore
       - name: Smoke test packaged exe
         shell: pwsh
         run: |
