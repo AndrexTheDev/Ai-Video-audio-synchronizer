@@ -1,0 +1,12 @@
+.venv/
+.venv-build/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+dist/
+build/
+*.egg-info/
+# generated demo video (the app creates it on demand via lavfi)
+demo/*.mp4
+demo/*.srt
+demo/*.wav

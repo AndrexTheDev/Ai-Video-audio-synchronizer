@@ -1,0 +1,913 @@
+"""Engine adapters: ASR, diarization, HD emotion, translation, TTS.
+
+Every heavy library (faster-whisper, sherpa-onnx, argostranslate, kokoro-onnx,
+demucs-onnx) is imported lazily inside the methods that need it, so:
+
+* the core pipeline / emotion engine / tests run with only numpy installed;
+* the packaged Windows app ships all runtimes, and the *models/voices* are
+  downloaded by the first-run wizard (see catalog.py);
+* a missing optional pack degrades gracefully (e.g. no diarization pack ->
+  single speaker; no SenseVoice pack -> prosody-only emotion labels).
+
+Fake engines provide deterministic, model-free implementations used by the
+demo mode, the preview server and the end-to-end tests.
+"""
+
+from __future__ import annotations
+
+import gc
+import subprocess
+import threading
+import wave
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+from . import config
+from .catalog import ALL_VOICES, voices_for_lang
+from .emotion import parse_sensevoice_tags, read_wav_pcm16, to_float, write_wav_pcm16
+
+# --------------------------------------------------------------------------
+# Language helpers
+# --------------------------------------------------------------------------
+
+_NAME_TO_CODE = {
+    "english": "en", "german": "de", "spanish": "es", "french": "fr", "italian": "it",
+    "portuguese": "pt", "dutch": "nl", "polish": "pl", "russian": "ru", "ukrainian": "uk",
+    "chinese": "zh", "mandarin": "zh", "japanese": "ja", "korean": "ko", "arabic": "ar",
+    "hindi": "hi", "turkish": "tr", "swedish": "sv", "danish": "da", "finnish": "fi",
+    "czech": "cs", "norwegian": "no", "hungarian": "hu", "greek": "el", "hebrew": "he",
+    "indonesian": "id", "vietnamese": "vi", "thai": "th", "persian": "fa", "urdu": "ur",
+}
+
+
+def normalize_lang(value: str | None, fallback: str = "en") -> str:
+    if not value:
+        return fallback
+    v = str(value).strip().lower()
+    if v in _NAME_TO_CODE:
+        return _NAME_TO_CODE[v]
+    base = v.split("-")[0].split("_")[0]
+    if base in _NAME_TO_CODE:
+        return _NAME_TO_CODE[base]
+    if len(base) == 2 and base.isalpha():
+        return base
+    if base in ("zh", "cn", "chi"):
+        return "zh"
+    return fallback
+
+
+# Rough relative speaking-rate of written text (chars fit per second) by
+# target language; used to give translators a length budget for each slot.
+_LANG_CPS_FACTOR = {
+    "de": 0.92, "en": 1.00, "es": 1.06, "fr": 1.02, "it": 1.06, "pt": 1.05,
+    "nl": 0.95, "pl": 0.95, "ru": 1.00, "uk": 1.00, "zh": 0.55, "ja": 0.60,
+    "ko": 0.70, "ar": 0.95, "hi": 0.95, "tr": 0.95, "sv": 1.00, "da": 1.00,
+    "fi": 0.90, "cs": 0.95,
+}
+BASE_CHARS_PER_SECOND = 13.5
+
+
+def chars_per_second(lang: str) -> float:
+    return BASE_CHARS_PER_SECOND * _LANG_CPS_FACTOR.get(normalize_lang(lang, "en"), 1.0)
+
+
+def char_budget(slot_seconds: float, target_lang: str, emotion_speed: float = 1.0) -> int:
+    """How many characters will fit into a time slot when spoken."""
+    if slot_seconds <= 0:
+        return 0
+    return max(8, int(round(slot_seconds * chars_per_second(target_lang) * max(0.8, min(1.3, emotion_speed)))))
+
+
+def length_warning(text: str, budget: int) -> str | None:
+    if budget and len(text) > budget * 1.15:
+        return (
+            f"Translation is {len(text)} characters but only ~{budget} fit this "
+            "line's time slot — shorten it or accept faster speech."
+        )
+    return None
+
+
+def gender_from_pitch(pitch_hz: float) -> str:
+    if pitch_hz >= 165:
+        return "female"
+    if 0 < pitch_hz <= 130:
+        return "male"
+    return "unknown"
+
+
+def voice_installed(voice_id: str) -> bool:
+    d = config.voices_dir() / voice_id
+    return d.exists() and any(d.glob("*.onnx"))
+
+
+def recommend_voice_for_speaker(pitch_hz: float, target_lang: str) -> str:
+    """Pick a target-language voice for a speaker (pitch -> gender -> voice)."""
+    gender = gender_from_pitch(pitch_hz)
+    piper = [v for v in voices_for_lang(target_lang) if v.engine == "piper"]
+    kokoro = [v for v in voices_for_lang(target_lang) if v.engine == "kokoro"]
+
+    def pick(pool):
+        if gender in ("female", "male"):
+            same = [v for v in pool if v.gender == gender]
+            installed = [v for v in same if v.engine != "piper" or voice_installed(v.id)]
+            if installed:
+                return installed[0].id
+            if same:
+                return same[0].id
+        installed = [v for v in pool if v.engine != "piper" or voice_installed(v.id)]
+        if installed:
+            return installed[0].id
+        return pool[0].id if pool else ""
+
+    return pick(piper) or pick(kokoro)
+
+
+# --------------------------------------------------------------------------
+# ASR
+# --------------------------------------------------------------------------
+
+@dataclass
+class AsrSegment:
+    start: float
+    end: float
+    text: str
+    words: list = field(default_factory=list)   # [{word,start,end}]
+    lang: str = ""
+
+
+class FasterWhisperAsr:
+    """CPU int8 transcription via faster-whisper (Silero VAD built in)."""
+
+    def __init__(self, model_size: str = "small", beam_size: int = 3, threads: int = 4,
+                 log=lambda msg: None):
+        self.model_size = model_size
+        self.beam_size = beam_size
+        self.threads = max(1, threads)
+        self.log = log
+
+    def transcribe(self, wav_path: str, language: str | None = None,
+                   cancel: threading.Event | None = None) -> tuple[list[AsrSegment], str]:
+        from faster_whisper import WhisperModel
+
+        self.log(f"Loading Whisper model '{self.model_size}' (int8, CPU, {self.threads} threads)…")
+        model = WhisperModel(self.model_size, device="cpu", compute_type="int8",
+                             cpu_threads=self.threads)
+        try:
+            segments_iter, info = model.transcribe(
+                wav_path,
+                language=(language or None),
+                beam_size=self.beam_size,
+                vad_filter=True,
+                word_timestamps=True,
+            )
+            detected = getattr(info, "language", "") or ""
+            out: list[AsrSegment] = []
+            for seg in segments_iter:
+                if cancel is not None and cancel.is_set():
+                    raise InterruptedError("cancelled")
+                words = [
+                    {"word": (w.word or "").strip(), "start": float(w.start), "end": float(w.end)}
+                    for w in (seg.words or [])
+                    if (w.word or "").strip()
+                ]
+                out.append(AsrSegment(
+                    start=float(seg.start), end=float(seg.end),
+                    text=(seg.text or "").strip(), words=words,
+                    lang=detected,
+                ))
+            return out, detected
+        finally:
+            del model
+            gc.collect()
+
+
+DEMO_LINES_EN = [
+    "Welcome back to the show, everyone!",
+    "Today we are talking about something really important.",
+    "I have to tell you a secret... but first, listen carefully.",
+    "No way! Are you serious right now?!",
+    "Hmm, let me think about this for a moment.",
+    "That changes everything... absolutely everything.",
+    "And that is exactly why this matters so much.",
+    "Thank you so much for watching!",
+]
+
+
+class FakeAsr:
+    """Energy-based segmentation + canned lines. Demo/tests only."""
+
+    def transcribe(self, wav_path: str, language: str | None = None,
+                   cancel: threading.Event | None = None) -> tuple[list[AsrSegment], str]:
+        samples, sr = read_wav_pcm16(wav_path)
+        x = to_float(samples)
+        frame = max(1, int(sr * 0.05))
+        n_frames = len(x) // frame
+        if n_frames == 0:
+            return [], "en"
+        rms = np.sqrt(np.mean(x[: n_frames * frame].reshape(n_frames, frame) ** 2, axis=1) + 1e-12)
+        voiced = rms > 0.02
+
+        regions: list[tuple[int, int]] = []
+        start = None
+        for i, v in enumerate(voiced):
+            if v and start is None:
+                start = i
+            elif not v and start is not None:
+                regions.append((start, i))
+                start = None
+        if start is not None:
+            regions.append((start, n_frames))
+
+        # Merge gaps < 0.35 s, drop regions < 0.5 s.
+        merged: list[tuple[float, float]] = []
+        for a, b in regions:
+            sa, sb = a * 0.05, b * 0.05
+            if merged and sa - merged[-1][1] < 0.35:
+                merged[-1] = (merged[-1][0], sb)
+            else:
+                merged.append((sa, sb))
+        merged = [(a, b) for a, b in merged if b - a >= 0.5][:12]
+
+        if not merged:  # fallback: thirds of the file
+            total = len(x) / sr
+            merged = [(total * i / 3, total * (i + 1) / 3) for i in range(3)]
+
+        out: list[AsrSegment] = []
+        for i, (a, b) in enumerate(merged):
+            text = DEMO_LINES_EN[i % len(DEMO_LINES_EN)]
+            words = []
+            parts = text.split()
+            step = (b - a) / max(1, len(parts))
+            for j, w in enumerate(parts):
+                words.append({"word": w, "start": a + j * step, "end": a + (j + 1) * step})
+            out.append(AsrSegment(start=a, end=b, text=text, words=words, lang="en"))
+        return out, "en"
+
+
+# --------------------------------------------------------------------------
+# Diarization (sherpa-onnx, optional pack)
+# --------------------------------------------------------------------------
+
+def _find_onnx_under(root: Path, prefer: tuple[str, ...] = ()) -> Path | None:
+    if not root.exists():
+        return None
+    files = sorted(root.rglob("*.onnx"))
+    for key in prefer:
+        for f in files:
+            if key.lower() in f.name.lower():
+                return f
+    return files[0] if files else None
+
+
+class SherpaDiarizer:
+    def __init__(self, threads: int = 2, num_speakers: int = 0):
+        self.threads = max(1, threads)
+        self.num_speakers = num_speakers
+
+    def _paths(self) -> tuple[Path | None, Path | None]:
+        base = config.components_dir() / "diarization"
+        seg = _find_onnx_under(base / "segmentation")
+        emb = _find_onnx_under(base / "embedding", prefer=("campplus", "eres2net", "tita"))
+        return seg, emb
+
+    def available(self) -> bool:
+        try:
+            import sherpa_onnx  # noqa: F401
+        except Exception:
+            return False
+        seg, emb = self._paths()
+        return seg is not None and emb is not None
+
+    def diarize(self, samples_f32: np.ndarray, sample_rate: int) -> list[tuple[float, float, int]] | None:
+        """Return [(start, end, speaker_index), ...] or None if unavailable."""
+        seg_path, emb_path = self._paths()
+        if seg_path is None or emb_path is None:
+            return None
+        import sherpa_onnx
+
+        segmentation = sherpa_onnx.OfflineSpeakerSegmentationModelConfig(
+            pyannote=sherpa_onnx.OfflineSpeakerSegmentationPyannoteModelConfig(model=str(seg_path))
+        )
+        embedding = None
+        emb_errors: list[str] = []
+        for builder in (
+            lambda: sherpa_onnx.OfflineSpeakerEmbeddingModelConfig(
+                tita=sherpa_onnx.OfflineSpeakerEmbeddingTitaModelConfig(model=str(emb_path))),
+            lambda: sherpa_onnx.OfflineSpeakerEmbeddingModelConfig(model=str(emb_path)),
+            lambda: sherpa_onnx.OfflineSpeakerEmbeddingModelConfig(
+                nemo=sherpa_onnx.OfflineSpeakerEmbeddingNemoModelConfig(model=str(emb_path))),
+        ):
+            try:
+                embedding = builder()
+                break
+            except Exception as exc:
+                emb_errors.append(str(exc))
+        if embedding is None:
+            raise RuntimeError(
+                "Speaker embedding model config not recognised by this sherpa-onnx "
+                f"version ({emb_errors}). Please update sherpa-onnx."
+            )
+
+        if self.num_speakers and self.num_speakers > 0:
+            clustering = sherpa_onnx.FastClusteringConfig(num_clusters=int(self.num_speakers))
+        else:
+            clustering = sherpa_onnx.FastClusteringConfig()
+        cfg = sherpa_onnx.OfflineSpeakerDiarizationConfig(
+            segmentation=segmentation,
+            embedding=embedding,
+            clustering=clustering,
+            min_duration_on=0.3,
+            min_duration_off=0.5,
+        )
+        sd = sherpa_onnx.OfflineSpeakerDiarization(cfg)
+        result = sd.process(samples_f32, sample_rate=sample_rate)
+        try:
+            segs = result.sort_by_start_time()
+        except Exception:
+            segs = list(result)
+        return [(float(s.start), float(s.end), int(s.speaker)) for s in segs]
+
+
+def assign_speakers_to_segments(
+    diar: list[tuple[float, float, int]],
+    segments: list[AsrSegment],
+) -> list[str]:
+    """Majority speaker per ASR segment (word-level when words exist)."""
+    labels: list[str] = []
+    for seg in segments:
+        votes: dict[int, float] = {}
+
+        def vote(a: float, b: float) -> None:
+            for ds, de, spk in diar:
+                overlap = min(b, de) - max(a, ds)
+                if overlap > 0:
+                    votes[spk] = votes.get(spk, 0.0) + overlap
+
+        if seg.words:
+            for w in seg.words:
+                vote(float(w["start"]), float(w["end"]))
+        else:
+            vote(seg.start, seg.end)
+        best = max(votes.items(), key=lambda kv: kv[1])[0] if votes else 0
+        labels.append(f"SPEAKER_{best:02d}")
+    return labels
+
+
+# --------------------------------------------------------------------------
+# SenseVoice HD emotion (optional pack)
+# --------------------------------------------------------------------------
+
+class SenseVoiceEmotion:
+    def __init__(self, threads: int = 2):
+        self.threads = max(1, threads)
+        self._factory = None
+
+    def _model_path(self) -> Path | None:
+        base = config.components_dir() / "sensevoice"
+        for pat in ("model.int8.onnx", "*sense*.onnx", "*.onnx"):
+            for f in sorted(base.rglob(pat)):
+                return f
+        return None
+
+    def available(self) -> bool:
+        if self._model_path() is None:
+            return False
+        try:
+            import sherpa_onnx  # noqa: F401
+
+            return True
+        except Exception:
+            return False
+
+    def _recognizer(self):
+        import sherpa_onnx
+
+        model = self._model_path()
+        if model is None:
+            raise RuntimeError("SenseVoice model not downloaded (Emotion HD pack).")
+        cfg = sherpa_onnx.OfflineRecognizerConfig(
+            feat_config=sherpa_onnx.FeatureConfig(sample_rate=16000, dither=0.0),
+            model_config=sherpa_onnx.OfflineModelConfig(
+                sense_voice=sherpa_onnx.OfflineSenseVoiceModelConfig(
+                    model=str(model), language="auto", use_itn=True)
+            ),
+            decoding_method="greedy_search",
+            num_threads=self.threads,
+        )
+        return sherpa_onnx.OfflineRecognizer(cfg)
+
+    @staticmethod
+    def _resample_16k(samples: np.ndarray, sr: int) -> np.ndarray:
+        if sr == 16000:
+            return samples
+        n_out = int(round(len(samples) * 16000 / sr))
+        idx = np.linspace(0, len(samples) - 1, n_out)
+        return np.interp(idx, np.arange(len(samples)), samples).astype(np.float32)
+
+    def analyze_all(self, slices: list[tuple[np.ndarray, int]]) -> list[str | None]:
+        """Neural emotion label per slice (None where unavailable)."""
+        rec = self._recognizer()
+        try:
+            out: list[str | None] = []
+            for samples, sr in slices:
+                stream = rec.create_stream()
+                stream.accept_waveform(16000, self._resample_16k(to_float(samples), sr))
+                rec.decode_stream(stream)
+                result = stream.result
+                emo = getattr(result, "emotion", "") or ""
+                label = None
+                if isinstance(emo, str) and emo.strip():
+                    label = emo.strip().lower()
+                if not label:
+                    label = parse_sensevoice_tags(getattr(result, "text", "") or "")
+                out.append(label)
+            return out
+        finally:
+            del rec
+            gc.collect()
+
+
+# --------------------------------------------------------------------------
+# Translation
+# --------------------------------------------------------------------------
+
+def _argos_code(code: str) -> str:
+    code = normalize_lang(code)
+    return "pt_BR" if code == "pt" else code
+
+
+class ArgosTranslator:
+    """Offline Argos Translate (OPUS-MT int8 models, English pivoting)."""
+
+    def ensure_packages(self, src: str, dst: str) -> None:
+        import argostranslate.package as pkg
+
+        s, d = _argos_code(src), _argos_code(dst)
+        if s == d:
+            return
+        try:
+            pkg.update_package_index()
+        except Exception:
+            pass  # offline: rely on already-installed packages
+        installed = {(p.code_from, p.code_to) for p in pkg.get_installed_packages()}
+
+        def need(a: str, b: str) -> bool:
+            if (a, b) in installed:
+                return True
+            available = pkg.get_available_packages()
+            cand = [p for p in available if p.code_from == a and p.code_to == b]
+            if not cand:
+                return False
+            pkg.install_from_index(cand[0])
+            installed.add((a, b))
+            return True
+
+        if need(s, d):
+            return
+        ok_in = need(s, "en") if s != "en" else True
+        ok_out = need("en", d) if d != "en" else True
+        if not (ok_in and ok_out):
+            raise RuntimeError(
+                f"No offline translation route for {src} → {dst} (tried direct "
+                f"and via English). Check your internet connection and retry, "
+                "or install the language pair in the Models tab."
+            )
+
+    def translate(self, text: str, src: str, dst: str) -> str:
+        if not text.strip():
+            return text
+        s, d = _argos_code(src), _argos_code(dst)
+        if s == d:
+            return text
+        import argostranslate.translate as tr
+
+        return tr.translate(text, s, d)
+
+
+DEMO_TRANSLATIONS = {
+    "Welcome back to the show, everyone!": {
+        "de": "Willkommen zurück in der Show, Leute!",
+        "es": "¡Bienvenidos de nuevo al programa, everyone!",
+        "fr": "Bon retour dans l'émission,tout le monde !",
+    },
+    "Today we are talking about something really important.": {
+        "de": "Heute sprechen wir über etwas wirklich Wichtiges.",
+        "es": "Hoy hablaremos de algo realmente importante.",
+        "fr": "Aujourd'hui, nous parlons d'un sujet très important.",
+    },
+    "I have to tell you a secret... but first, listen carefully.": {
+        "de": "Ich muss dir ein Geheimnis verraten... aber hör erst gut zu.",
+        "es": "Tengo que contarte un secreto... pero primero, escucha bien.",
+        "fr": "Je dois te révéler un secret... mais d'abord, écoute bien.",
+    },
+    "No way! Are you serious right now?!": {
+        "de": "Echt jetzt?! Ist das dein Ernst?!",
+        "es": "¡No puede ser! ¿Hablas enserio ahora mismo?",
+        "fr": "Pas possible ! Tu es sérieux là ?!",
+    },
+    "Hmm, let me think about this for a moment.": {
+        "de": "Hmm, lass mich kurz darüber nachdenken.",
+        "es": "Hmm, déjame pensar en esto un momento.",
+        "fr": "Hmm, laisse-moi réfléchir un instant.",
+    },
+    "That changes everything... absolutely everything.": {
+        "de": "Das ändert alles... einfach alles.",
+        "es": "Eso lo cambia todo... absolutamente todo.",
+        "fr": "Ça change tout... absolument tout.",
+    },
+    "And that is exactly why this matters so much.": {
+        "de": "Und genau deshalb ist das so wichtig.",
+        "es": "Y por eso importa tanto.",
+        "fr": "Et c'est exactement pour ça que c'est si important.",
+    },
+    "Thank you so much for watching!": {
+        "de": "Vielen Dank fürs Zuschauen!",
+        "es": "¡Muchas gracias por mirar!",
+        "fr": "Merci beaucoup d'avoir regardé !",
+    },
+}
+
+
+class FakeTranslator:
+    def translate(self, text: str, src: str, dst: str) -> str:
+        if src == dst:
+            return text
+        mapping = DEMO_TRANSLATIONS.get(text.strip(), {})
+        if dst in mapping:
+            return mapping[dst]
+        return f"[{dst}] {text}"
+
+
+def build_llm_prompt(
+    text: str,
+    target_name: str,
+    budget_chars: int,
+    emotion_label: str,
+    speaker: str,
+    before: list[str],
+    after: list[str],
+) -> str:
+    ctx_before = "\n".join(before[-2:]) if before else "(start of video)"
+    ctx_after = "\n".join(after[:2]) if after else "(end of video)"
+    return (
+        "You are an expert dubbing translator. Translate the marked line into "
+        f"{target_name} for a video dub.\n"
+        "Rules:\n"
+        "- Sound natural and emotional, like a human actor would say it — keep jokes, slang and swear words natural, don't translate word-for-word.\n"
+        "- Match the speaker's tone and emotion.\n"
+        "- "
+        + (f"Stay at or under {budget_chars} characters if possible" if budget_chars else "Keep it concise")
+        + " so it fits the time slot.\n"
+        "- Keep names as-is. Output ONLY the translated line, no quotes, no explanations.\n\n"
+        f"Context before:\n{ctx_before}\n\n"
+        f"[SPEAKER {speaker} | emotion: {emotion_label}] LINE TO TRANSLATE:\n{text}\n\n"
+        f"Context after:\n{ctx_after}\n\nTranslation:"
+    )
+
+
+class LlmTranslator:
+    """Optional context-aware translator via a local llama.cpp binary."""
+
+    def __init__(self, cli_path: str, model_path: str, threads: int = 4):
+        self.cli_path = cli_path
+        self.model_path = model_path
+        self.threads = max(1, threads)
+
+    def available(self) -> bool:
+        return bool(self.cli_path and Path(self.cli_path).exists()
+                    and self.model_path and Path(self.model_path).exists())
+
+    def translate_segment(self, text: str, src: str, dst: str, *, budget_chars: int = 0,
+                          emotion_label: str = "neutral", speaker: str = "SPEAKER_00",
+                          before: list[str] | None = None, after: list[str] | None = None,
+                          target_name: str = "") -> str:
+        if not self.available():
+            raise RuntimeError("LLM translator pack is not installed (Models tab → Context translation).")
+        prompt = build_llm_prompt(
+            text, target_name or dst, budget_chars, emotion_label, speaker,
+            before or [], after or [],
+        )
+        argv = [
+            self.cli_path, "-m", self.model_path,
+            "-p", prompt, "-n", "512",
+            "--temp", "0.3", "--top-p", "0.9", "-t", str(self.threads),
+            "--seed", "42", "--no-display-prompt",
+        ]
+        proc = subprocess.run(argv, capture_output=True, text=True, timeout=600)
+        out = (proc.stdout or "").strip()
+        if not out:
+            raise RuntimeError(f"llama.cpp produced no output: {(proc.stderr or '')[-500:]}")
+        # Defensive: strip any echoed prompt remainder.
+        if "Translation:" in out:
+            out = out.rsplit("Translation:", 1)[-1].strip()
+        return out.strip().strip('"').strip()
+
+
+# --------------------------------------------------------------------------
+# Text-to-speech
+# --------------------------------------------------------------------------
+
+_VOICE_BY_ID = {v.id: v for v in ALL_VOICES}
+
+
+class SherpaPiperTts:
+    """Piper voices through sherpa-onnx (Apache-2.0 runtime, CPU ONNX)."""
+
+    def __init__(self, threads: int = 2):
+        self.threads = max(1, threads)
+        self._cache: dict[str, object] = {}
+
+    def _voice_files(self, voice_id: str) -> tuple[Path, Path, Path, Path] | None:
+        d = config.voices_dir() / voice_id
+        if not d.exists():
+            return None
+        onnx_files = sorted(d.glob("*.onnx"))
+        tokens = d / "tokens.txt"
+        if not onnx_files or not tokens.exists():
+            return None
+        lexicon = d / "lexicon.txt"
+        data_dir = d / "espeak-ng-data"
+        return onnx_files[0], tokens, lexicon, data_dir
+
+    def available(self, voice_id: str) -> bool:
+        if self._voice_files(voice_id) is None:
+            return False
+        try:
+            import sherpa_onnx  # noqa: F401
+
+            return True
+        except Exception:
+            return False
+
+    def _tts(self, voice_id: str):
+        if voice_id in self._cache:
+            return self._cache[voice_id]
+        files = self._voice_files(voice_id)
+        if files is None:
+            raise RuntimeError(f"Voice '{voice_id}' is not downloaded (Models tab → Voices).")
+        onnx, tokens, lexicon, data_dir = files
+        import sherpa_onnx
+
+        kwargs = {
+            "model": str(onnx),
+            "lexicon": str(lexicon) if lexicon.exists() else "",
+            "data_dir": str(data_dir) if data_dir.exists() else "",
+            "tokens": str(tokens),
+        }
+        try:
+            vits = sherpa_onnx.OfflineTtsVitsModelConfig(**kwargs)
+        except TypeError:
+            vits = sherpa_onnx.OfflineTtsVitsModelConfig(model=str(onnx), tokens=str(tokens))
+        model_cfg = sherpa_onnx.OfflineTtsModelConfig(
+            vits=vits, provider="cpu", num_threads=self.threads,
+        )
+        cfg = sherpa_onnx.OfflineTtsConfig(model=model_cfg, rule_fsts="", max_num_sentences=1)
+        tts = sherpa_onnx.OfflineTts(cfg)
+        self._cache[voice_id] = tts
+        return tts
+
+    def synth(self, text: str, voice_id: str, speed: float, out_path: str) -> float:
+        tts = self._tts(voice_id)
+        audio = tts.generate(text, sid=0, rate=float(speed))
+        samples = np.asarray(audio.samples, dtype=np.float32)
+        sr = int(audio.sample_rate)
+        Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+        write_wav_pcm16(out_path, samples, sr)
+        return len(samples) / sr if sr else 0.0
+
+    def clear_cache(self) -> None:
+        self._cache.clear()
+        gc.collect()
+
+
+class PiperCliTts:
+    """Fallback: the standalone `piper` binary, if the user has it installed."""
+
+    def __init__(self, binary: str = "piper"):
+        self.binary = binary
+
+    def _files(self, voice_id: str):
+        d = config.voices_dir() / voice_id
+        onnx_files = sorted(d.glob("*.onnx")) if d.exists() else []
+        if not onnx_files:
+            return None
+        onnx = onnx_files[0]
+        cfg = Path(str(onnx) + ".json")
+        return onnx, cfg
+
+    def available(self, voice_id: str) -> bool:
+        import shutil
+
+        return self._files(voice_id) is not None and shutil.which(self.binary) is not None
+
+    def synth(self, text: str, voice_id: str, speed: float, out_path: str) -> float:
+        from . import media
+
+        files = self._files(voice_id)
+        if files is None:
+            raise RuntimeError(f"Voice '{voice_id}' is not downloaded (Models tab → Voices).")
+        onnx, cfg = files
+        Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+        length_scale = 1.0 / max(0.3, float(speed))
+        subprocess.run(
+            [self.binary, "--model", str(onnx), "--config", str(cfg),
+             "--length-scale", f"{length_scale:.3f}", "--output-file", str(out_path)],
+            input=text.encode("utf-8"), check=True, capture_output=True,
+        )
+        return media.wav_duration(str(out_path))
+
+
+class KokoroTts:
+    """Optional Kokoro-82M pack via the kokoro-onnx pip package."""
+
+    def __init__(self):
+        self._kokoro = None
+
+    def _files(self):
+        base = config.components_dir() / "kokoro"
+        onnx_files = sorted(base.glob("*.onnx")) if base.exists() else []
+        bins = sorted(base.glob("*.bin")) if base.exists() else []
+        if not onnx_files or not bins:
+            return None
+        return onnx_files[0], bins[0]
+
+    def available(self, voice_id: str | None = None) -> bool:
+        return self._files() is not None
+
+    def synth(self, text: str, voice_id: str, speed: float, out_path: str) -> float:
+        files = self._files()
+        if files is None:
+            raise RuntimeError("Kokoro pack is not downloaded (Models tab → Kokoro voices pack).")
+        if self._kokoro is None:
+            try:
+                from kokoro_onnx import Kokoro
+            except Exception as exc:
+                raise RuntimeError(
+                    "The kokoro-onnx Python package is not installed in this "
+                    "environment (pip install kokoro-onnx). The emotion/core "
+                    "pipeline does not need it — Piper voices are the default."
+                ) from exc
+            self._kokoro = Kokoro(str(files[0]), str(files[1]))
+        try:
+            result = self._kokoro.create(text, voice=voice_id, speed=float(speed))
+        except TypeError:
+            result = self._kokoro.create(text, voice_id, float(speed))
+        if isinstance(result, tuple) and len(result) == 2:
+            samples, sr = result
+        else:
+            samples, sr = result, 24000
+        samples = np.asarray(samples, dtype=np.float32).reshape(-1)
+        sr = int(sr)
+        Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+        write_wav_pcm16(out_path, samples, sr)
+        return len(samples) / sr if sr else 0.0
+
+
+class FakeTts:
+    """Deterministic speech-like blips. Demo/tests only (no models)."""
+
+    _EMOTION_PITCH = {
+        "happy": 1.12, "angry": 1.05, "surprised": 1.18, "fearful": 1.10,
+        "sad": 0.90, "calm": 0.97, "neutral": 1.0,
+    }
+
+    def synth(self, text: str, voice_id: str, speed: float, out_path: str,
+              pitch_hz: float = 0.0, emotion_label: str = "neutral") -> float:
+        voice = _VOICE_BY_ID.get(voice_id)
+        if pitch_hz and pitch_hz > 0:
+            f0 = pitch_hz
+        elif voice_id == "demo-female" or (voice and voice.gender == "female"):
+            f0 = 205.0
+        elif voice_id == "demo-male" or (voice and voice.gender == "male"):
+            f0 = 120.0
+        else:
+            f0 = 160.0
+        f0 *= self._EMOTION_PITCH.get(emotion_label, 1.0)
+
+        duration = max(0.35, len(text) / (13.0 * max(0.3, float(speed))))
+        sr = 22050
+        n = int(duration * sr)
+        t = np.arange(n) / sr
+        excitement = 0.10 if emotion_label in ("happy", "surprised", "angry") else 0.04
+        f_inst = f0 * (1.0 + excitement * np.sin(2 * np.pi * 0.8 * t))
+        if emotion_label == "surprised":
+            f_inst = f_inst * (1.0 + 0.10 * (t / max(duration, 0.01)))
+        phase = 2 * np.pi * np.cumsum(f_inst) / sr
+        signal = np.sin(phase) + 0.40 * np.sin(2 * phase) + 0.15 * np.sin(3 * phase)
+        env = 0.55 + 0.45 * np.sin(2 * np.pi * 4.2 * t)
+        env = np.clip(env, 0.08, 1.0)
+        fade = min(int(0.03 * sr), n // 4)
+        if fade > 0:
+            env[:fade] *= np.linspace(0, 1, fade)
+            env[-fade:] *= np.linspace(1, 0, fade)
+        signal = (signal * env * 0.35).astype(np.float32)
+        Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+        write_wav_pcm16(out_path, signal, sr)
+        return n / sr
+
+
+class TtsRouter:
+    def __init__(self, threads: int = 2):
+        self.sherpa = SherpaPiperTts(threads=threads)
+        self.piper_cli = PiperCliTts()
+        self.kokoro = KokoroTts()
+        self.fake = FakeTts()
+
+    def synth(self, text: str, voice_id: str, speed: float, out_path: str,
+              pitch_hz: float = 0.0, emotion_label: str = "neutral", demo: bool = False) -> float:
+        if demo or voice_id in ("demo-female", "demo-male", ""):
+            return self.fake.synth(text, voice_id, speed, out_path,
+                                   pitch_hz=pitch_hz, emotion_label=emotion_label)
+        voice = _VOICE_BY_ID.get(voice_id)
+        if voice is not None and voice.engine == "kokoro":
+            if not self.kokoro.available():
+                raise RuntimeError(
+                    "Kokoro voices need the Kokoro pack — download it in the "
+                    "Models tab, or pick a Piper voice for this speaker."
+                )
+            return self.kokoro.synth(text, voice_id, speed, out_path)
+        if self.sherpa.available(voice_id):
+            return self.sherpa.synth(text, voice_id, speed, out_path)
+        if self.piper_cli.available(voice_id):
+            return self.piper_cli.synth(text, voice_id, speed, out_path)
+        raise RuntimeError(
+            f"Voice '{voice_id}' is not downloaded yet. Open the Models tab "
+            "and download it (takes ~10 seconds), then render again."
+        )
+
+    def clear_caches(self) -> None:
+        self.sherpa.clear_cache()
+
+
+def make_tts_router(threads: int = 2) -> TtsRouter:
+    return TtsRouter(threads=threads)
+
+
+# --------------------------------------------------------------------------
+# Demucs (optional "keep music" pack)
+# --------------------------------------------------------------------------
+
+def _write_wav_stereo(path: str, ch_first: np.ndarray, sample_rate: int) -> None:
+    arr = np.asarray(ch_first, dtype=np.float32)
+    if arr.ndim == 1:
+        arr = np.stack([arr, arr])
+    interleaved = np.clip(arr.T.reshape(-1), -1.0, 1.0)
+    pcm = (interleaved * 32767).astype(np.int16)
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(int(arr.shape[0]))
+        wf.setsampwidth(2)
+        wf.setframerate(int(sample_rate))
+        wf.writeframes(pcm.tobytes())
+
+
+class DemucsSeparator:
+    """Requires the optional `demucs-onnx` pip package + downloaded model."""
+
+    def available(self) -> bool:
+        base = config.components_dir() / "demucs"
+        return base.exists() and any(base.glob("*.onnx"))
+
+    def separate_to_music(self, wav_path: str, out_wav: str,
+                          cancel: threading.Event | None = None) -> str:
+        try:
+            import demucs_onnx
+        except Exception as exc:
+            raise RuntimeError(
+                "Demucs engine not available (pip install demucs-onnx). "
+                "Falling back to background ducking."
+            ) from exc
+
+        stems: dict = {}
+        if hasattr(demucs_onnx, "separate"):
+            result = demucs_onnx.separate(wav_path)
+            if isinstance(result, dict):
+                stems = result
+        if not stems and hasattr(demucs_onnx, "separate_stem"):
+            for name in ("drums", "bass", "other", "vocals"):
+                if cancel is not None and cancel.is_set():
+                    raise InterruptedError("cancelled")
+                stems[name] = demucs_onnx.separate_stem(wav_path, name)
+        if not stems:
+            raise RuntimeError("demucs-onnx returned no stems (API mismatch).")
+
+        def _arr(key: str) -> np.ndarray | None:
+            v = stems.get(key)
+            return np.asarray(v, dtype=np.float32) if v is not None else None
+
+        if _arr("no_vocals") is not None:
+            music = _arr("no_vocals")
+            sr = 44100
+        else:
+            parts = [a for a in (_arr("drums"), _arr("bass"), _arr("other")) if a is not None]
+            if not parts:
+                raise RuntimeError("Demucs stems missing drums/bass/other.")
+            music = parts[0].copy()
+            for p in parts[1:]:
+                n = min(music.shape[-1], p.shape[-1])
+                music = music[..., :n] + p[..., :n]
+            sr = 44100
+        _write_wav_stereo(out_wav, music, sr)
+        return out_wav
+
