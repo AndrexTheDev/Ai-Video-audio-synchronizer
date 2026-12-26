@@ -492,17 +492,42 @@ class ArgosTranslator:
         return pairs
 
     # -- index / install ---------------------------------------------------
+    # argos-net.com (the model CDN) rejects the default Python-urllib
+    # User-Agent with HTTP 403; upstream argostranslate sends a fixed
+    # "ArgosTranslate" UA. Mirror that for every request we make.
+    _UA = "ArgosTranslate"
+
     def _index(self) -> list[dict]:
         if self._index_cache is not None:
             return self._index_cache
         import urllib.request
 
-        req = urllib.request.Request(self._INDEX_URL, headers={"User-Agent": "AVSync"})
-        with urllib.request.urlopen(req, timeout=120) as fh:
-            data = json.loads(fh.read().decode("utf-8"))
+        req = urllib.request.Request(self._INDEX_URL, headers={"User-Agent": self._UA})
+        try:
+            with urllib.request.urlopen(req, timeout=120) as fh:
+                data = json.loads(fh.read().decode("utf-8"))
+        except Exception as exc:
+            raise RuntimeError(
+                f"Could not fetch Argos package index ({self._INDEX_URL}): {exc}"
+            ) from exc
         entries = data if isinstance(data, list) else data.get("packages", [])
         self._index_cache = entries
         return entries
+
+    def _download_to(self, url: str, dest: Path) -> None:
+        import shutil
+        import urllib.request
+
+        last: Exception | None = None
+        for _attempt in range(3):
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": self._UA})
+                with urllib.request.urlopen(req, timeout=600) as fh, open(dest, "wb") as out:
+                    shutil.copyfileobj(fh, out, length=1024 * 256)
+                return
+            except Exception as exc:  # retry transient network/CDN errors
+                last = exc
+        raise RuntimeError(f"Download failed for {url}: {last}") from last
 
     def _install_pair(self, src: str, dst: str) -> bool:
         if self._pair_installed(src, dst):
@@ -518,16 +543,23 @@ class ArgosTranslator:
                 break
         if entry is None:
             return False
-        import urllib.request
-
         from .catalog import _flatten_single_dir, safe_extract
 
-        url = (entry.get("links") or [entry.get("link")])[0]
+        urls = entry.get("links") or [entry.get("link")]
         dest = self._pair_dir(src, dst)
         dest.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory() as td:
             arc = Path(td) / "pkg.zip"  # .argosmodel is a zip; name drives safe_extract
-            urllib.request.urlretrieve(url, arc)
+            last: Exception | None = None
+            for url in urls:  # try mirror/alternate links in turn
+                try:
+                    self._download_to(url, arc)
+                    last = None
+                    break
+                except Exception as exc:
+                    last = exc
+            if last is not None:
+                raise last
             safe_extract(arc, dest)
         _flatten_single_dir(dest)
         return self._pair_installed(src, dst)
