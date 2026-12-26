@@ -1,6 +1,6 @@
 """Engine adapters: ASR, diarization, HD emotion, translation, TTS.
 
-Every heavy library (faster-whisper, sherpa-onnx, argostranslate, kokoro-onnx,
+Every heavy library (faster-whisper, sherpa-onnx, ctranslate2, kokoro-onnx,
 demucs-onnx) is imported lazily inside the methods that need it, so:
 
 * the core pipeline / emotion engine / tests run with only numpy installed;
@@ -16,7 +16,10 @@ demo mode, the preview server and the end-to-end tests.
 from __future__ import annotations
 
 import gc
+import json
+import re
 import subprocess
+import tempfile
 import threading
 import wave
 from dataclasses import dataclass, field
@@ -445,53 +448,105 @@ def _argos_code(code: str) -> str:
 
 
 class ArgosTranslator:
-    """Offline Argos Translate (OPUS-MT int8 models, English pivoting)."""
+    """Offline Argos Translate (OPUS-MT int8 models, English pivoting).
+
+    Runs Argos .argosmodel packages directly on CTranslate2 instead of the
+    argostranslate library: recent argostranslate releases drag in torch
+    (via stanza/spacy), which we deliberately keep out of the bundle.
+    The package format is a zip holding metadata.json, sentencepiece.model
+    and a CTranslate2 model directory; sentence splitting uses a light
+    regex instead of stanza SBD. Models live under app-data/argos/<src>__<dst>.
+    """
+
+    _INDEX_URL = (
+        "https://raw.githubusercontent.com/argosopentech/argospm-index/main/index.json"
+    )
+
+    def __init__(self) -> None:
+        self._cache: dict = {}
+        self._index_cache: list[dict] | None = None
+
+    # -- paths -------------------------------------------------------------
+    def _argos_dir(self) -> Path:
+        return config.app_data_dir() / "argos"
+
+    def _pair_dir(self, src: str, dst: str) -> Path:
+        return self._argos_dir() / f"{src}__{dst}"
+
+    def _pair_installed(self, src: str, dst: str) -> bool:
+        d = self._pair_dir(src, dst)
+        return (d / "sentencepiece.model").exists() and (
+            (d / "model").is_dir() or (d / "model.bin").exists()
+        )
+
+    def installed_pairs(self) -> set[tuple[str, str]]:
+        """All locally installed (src, dst) Argos pairs (Argos codes)."""
+        base = self._argos_dir()
+        pairs: set[tuple[str, str]] = set()
+        if not base.is_dir():
+            return pairs
+        for child in base.iterdir():
+            if child.is_dir() and "__" in child.name and (child / "sentencepiece.model").exists():
+                a, b = child.name.split("__", 1)
+                pairs.add((a, b))
+        return pairs
+
+    # -- index / install ---------------------------------------------------
+    def _index(self) -> list[dict]:
+        if self._index_cache is not None:
+            return self._index_cache
+        import urllib.request
+
+        req = urllib.request.Request(self._INDEX_URL, headers={"User-Agent": "AVSync"})
+        with urllib.request.urlopen(req, timeout=120) as fh:
+            data = json.loads(fh.read().decode("utf-8"))
+        entries = data if isinstance(data, list) else data.get("packages", [])
+        self._index_cache = entries
+        return entries
+
+    def _install_pair(self, src: str, dst: str) -> bool:
+        if self._pair_installed(src, dst):
+            return True
+        entry = None
+        for e in self._index():
+            if e.get("type") not in (None, "translate"):
+                continue
+            froms = {e.get("from_code")} | set(e.get("from_codes") or [])
+            tos = {e.get("to_code")} | set(e.get("to_codes") or [])
+            if src in froms and dst in tos and (e.get("links") or e.get("link")):
+                entry = e
+                break
+        if entry is None:
+            return False
+        import urllib.request
+
+        from .catalog import _flatten_single_dir, safe_extract
+
+        url = (entry.get("links") or [entry.get("link")])[0]
+        dest = self._pair_dir(src, dst)
+        dest.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory() as td:
+            arc = Path(td) / "pkg.zip"  # .argosmodel is a zip; name drives safe_extract
+            urllib.request.urlretrieve(url, arc)
+            safe_extract(arc, dest)
+        _flatten_single_dir(dest)
+        return self._pair_installed(src, dst)
 
     def ensure_packages(self, src: str, dst: str) -> None:
-        import argostranslate.package as pkg
-
+        """Install the language pair (pivoting through English if needed)."""
         s, d = _argos_code(src), _argos_code(dst)
         if s == d:
             return
-        try:
-            pkg.update_package_index()
-        except Exception:
-            pass  # offline: rely on already-installed packages
-        def _pair(p) -> tuple:
-            # argostranslate >= 1.10 renamed code_from/code_to to
-            # from_code/to_code and dropped install_from_index in favour
-            # of install_package_for_language_pair(). Support both.
-            fc = getattr(p, "from_code", None) or getattr(p, "code_from", None)
-            tc = getattr(p, "to_code", None) or getattr(p, "code_to", None)
-            return (fc, tc)
-
-        installed = {_pair(p) for p in pkg.get_installed_packages()}
-
-        def _install_pair(a: str, b: str) -> bool:
-            fn = getattr(pkg, "install_package_for_language_pair", None)
-            if fn is not None:
-                return bool(fn(a, b))
-            cand = [p for p in pkg.get_available_packages() if _pair(p) == (a, b)]
-            if not cand:
-                return False
-            if hasattr(pkg, "install_from_index"):
-                pkg.install_from_index(cand[0])
-            else:
-                cand[0].install()
-            return True
-
-        def need(a: str, b: str) -> bool:
-            if (a, b) in installed:
-                return True
-            if _install_pair(a, b):
-                installed.add((a, b))
-                return True
-            return False
-
-        if need(s, d):
+        self._argos_dir().mkdir(parents=True, exist_ok=True)
+        # Fully installed already? Stay offline-friendly.
+        if self._pair_installed(s, d):
             return
-        ok_in = need(s, "en") if s != "en" else True
-        ok_out = need("en", d) if d != "en" else True
+        if s != "en" and self._pair_installed(s, "en") and self._pair_installed("en", d):
+            return
+        if self._install_pair(s, d):
+            return
+        ok_in = self._install_pair(s, "en") if s != "en" else True
+        ok_out = self._install_pair("en", d) if d != "en" else True
         if not (ok_in and ok_out):
             raise RuntimeError(
                 f"No offline translation route for {src} → {dst} (tried direct "
@@ -499,15 +554,67 @@ class ArgosTranslator:
                 "or install the language pair in the Models tab."
             )
 
+    # -- translation -------------------------------------------------------
+    @staticmethod
+    def _split_sentences(text: str) -> list[str]:
+        # Lightweight sentence splitter replacing stanza SBD. Subtitles are
+        # short; splitting on sentence-final punctuation is plenty.
+        parts = re.split(r"(?<=[.!?])\s+", text.strip())
+        return [p for p in parts if p.strip()]
+
+    def _load_pair(self, src: str, dst: str):
+        key = (src, dst)
+        if key not in self._cache:
+            import ctranslate2
+            import sentencepiece as spm
+
+            pair_dir = self._pair_dir(src, dst)
+            model_dir = pair_dir / "model"
+            if not model_dir.is_dir():
+                model_dir = pair_dir
+            sp = spm.SentencePieceProcessor()
+            sp.load(str(pair_dir / "sentencepiece.model"))
+            ct2 = ctranslate2.Translator(str(model_dir), device="cpu")
+            self._cache[key] = (sp, ct2)
+        return self._cache[key]
+
+    def _translate_pair(self, src: str, dst: str, texts: list[str]) -> list[str]:
+        sp, ct2 = self._load_pair(src, dst)
+        flat: list[tuple[int, str]] = []
+        for i, text in enumerate(texts):
+            for sent in self._split_sentences(text):
+                flat.append((i, sent))
+        if not flat:
+            return list(texts)
+        tokenized = [sp.encode(s) for _, s in flat]
+        results = ct2.translate_batch(
+            tokenized,
+            beam_size=4,
+            replace_unknowns=True,
+            max_batch_size=32,
+            length_penalty=0.2,
+        )
+        out_map: dict[int, list[str]] = {}
+        for (idx, _), res in zip(flat, results):
+            toks = res.hypotheses[0] if getattr(res, "hypotheses", None) else []
+            out_map.setdefault(idx, []).append(sp.decode(toks))
+        out: list[str] = []
+        for i, text in enumerate(texts):
+            joined = " ".join(out_map.get(i, [])).strip()
+            out.append(joined if joined else text)
+        return out
+
     def translate(self, text: str, src: str, dst: str) -> str:
         if not text.strip():
             return text
         s, d = _argos_code(src), _argos_code(dst)
         if s == d:
             return text
-        import argostranslate.translate as tr
-
-        return tr.translate(text, s, d)
+        self.ensure_packages(s, d)
+        if self._pair_installed(s, d):
+            return self._translate_pair(s, d, [text])[0]
+        mid = self._translate_pair(s, "en", [text])[0]
+        return self._translate_pair("en", d, [mid])[0]
 
 
 DEMO_TRANSLATIONS = {

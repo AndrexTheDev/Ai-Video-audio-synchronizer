@@ -256,6 +256,12 @@ Bundled-vs-downloaded core items are represented honestly in the UI
   no voice is present), then dubs it headlessly (`--cli-video`):
   EN speech → Whisper → Argos → German Piper → mux, verified by an
   ffprobe audio-stream check on the output.
+* **Argos via CTranslate2 directly**: recent `argostranslate` releases
+  drag in torch (via stanza/spacy), which stays out of the bundle. The
+  engine therefore downloads `.argosmodel` zips from the public argospm
+  index itself, extracts them to `app-data/argos/<src>__<dst>`, and runs
+  them with CTranslate2 + SentencePiece; sentence splitting is a light
+  regex instead of stanza SBD. Same pair/pivot semantics as before.
 * Roadmap (next): batch queue (multiple videos per run), laughter tags
   via Supertonic if maintenance resumes, optional Vulkan acceleration
   toggle for iGPUs with ≥16 GB.

@@ -498,9 +498,9 @@ def component_status(comp: Component, ctx: DownloadContext) -> dict:
 
 def _argos_pair_installed(comp: Component) -> bool:
     try:
-        import argostranslate.package as pkg
+        from .engines import ArgosTranslator  # lazy: engines imports catalog
 
-        installed = {(p.code_from, p.code_to) for p in pkg.get_installed_packages()}
+        installed = ArgosTranslator().installed_pairs()
         # Argos codes: Portuguese is pt_BR; others plain ISO.
         def norm(code: str) -> str:
             return "pt_BR" if code == "pt" else code
