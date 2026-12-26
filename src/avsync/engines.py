@@ -163,9 +163,22 @@ class FasterWhisperAsr:
         self.log(f"Loading Whisper model '{self.model_size}' (int8, CPU, {self.threads} threads)…")
         model = WhisperModel(self.model_size, device="cpu", compute_type="int8",
                              cpu_threads=self.threads)
+        # Hand faster-whisper a float32 array instead of a path: with a path
+        # it decodes via PyAV (av.open(..., metadata_errors="ignore")), and
+        # the av wheel that resolves on Windows rejects that kwarg
+        # (TypeError: open() got an unexpected keyword argument
+        # 'metadata_errors'). Our pipeline already extracts 16 kHz mono WAV,
+        # so decode it ourselves; fall back to the path for other rates.
+        audio_input = wav_path
+        try:
+            samples, sr = read_wav_pcm16(wav_path)
+            if sr == 16000:
+                audio_input = to_float(samples)
+        except Exception:
+            pass  # not a PCM16 WAV -> let faster-whisper/PyAV handle it
         try:
             segments_iter, info = model.transcribe(
-                wav_path,
+                audio_input,
                 language=(language or None),
                 beam_size=self.beam_size,
                 vad_filter=True,

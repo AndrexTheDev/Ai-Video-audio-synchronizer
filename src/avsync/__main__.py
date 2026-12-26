@@ -328,6 +328,9 @@ def _run_cli(args, demo: bool) -> int:
         print("\nCancelled.")
         return 130
     except Exception as exc:
+        import traceback
+
+        traceback.print_exc()  # full TB on stderr: CI diagnosis depends on it
         print(f"\nFailed: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
 
