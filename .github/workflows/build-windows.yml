@@ -93,7 +93,8 @@ jobs:
             $proc = Get-Process -Id $p.Id -ErrorAction Stop
             $diag = "cpu=$([math]::Round($proc.CPU,1))s ws=$([math]::Round($proc.WorkingSet64/1MB))MB"
           } catch { $diag = "process info unavailable: $_" }
-          if (Test-Path $f) {
+          $jsonOk = Test-Path $f
+          if ($jsonOk) {
             Write-Host "smoke-check.json created:"
             Get-Content $f
           } elseif ($runtimeOk) {
@@ -102,7 +103,10 @@ jobs:
             Write-Host "::error::AVSync.exe never reached the Python runtime. exited=$($p.HasExited) $diag"
           }
           if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
-          if (-not $runtimeOk) { throw "smoke check failed: runtime not reached" }
+          # Primary evidence is the JSON (the exe now starts and exits
+          # cleanly, so it may be gone before the runtime poll ever sees
+          # python312.dll in a live process). Runtime-alive is the soft path.
+          if (-not $jsonOk -and -not $runtimeOk) { throw "smoke check failed" }
       - name: Probe EXE argument handling (diagnostic)
         shell: pwsh
         continue-on-error: true
