@@ -16,6 +16,7 @@ import platform
 import re
 import subprocess
 import sys
+import threading
 from dataclasses import dataclass, field
 
 
@@ -196,11 +197,84 @@ def _run_quiet(cmd: list[str], timeout: float = 8.0) -> str:
         return ""
 
 
+def _with_timeout(fn, seconds: float, fallback=""):
+    """Run `fn()` in a daemon thread; return `fallback` if it overruns.
+
+    Hardware-name lookups must NEVER block app start: on some machines
+    (and CI runners) WMI/CIM queries take minutes while the WMI
+    repository indexes. The numbers that matter (cores/RAM) come from
+    fast APIs elsewhere; names are cosmetic.
+    """
+    box: dict = {}
+
+    def _target():
+        try:
+            box["value"] = fn()
+        except Exception:
+            box["value"] = fallback
+
+    t = threading.Thread(target=_target, daemon=True)
+    t.start()
+    t.join(seconds)
+    return box.get("value", fallback)
+
+
+def _reg_cpu_name() -> str:
+    import winreg
+
+    key = winreg.OpenKey(
+        winreg.HKEY_LOCAL_MACHINE,
+        r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
+    )
+    try:
+        value, _ = winreg.QueryValueEx(key, "ProcessorNameString")
+        return str(value).strip()
+    finally:
+        winreg.CloseKey(key)
+
+
+def _reg_gpu_name() -> str:
+    import winreg
+
+    base = winreg.OpenKey(
+        winreg.HKEY_LOCAL_MACHINE,
+        r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}",
+    )
+    try:
+        idx = 0
+        while True:
+            try:
+                sub = winreg.EnumKey(base, idx)
+            except OSError:
+                break
+            idx += 1
+            if not re.fullmatch(r"\d{4}", sub):
+                continue
+            try:
+                key = winreg.OpenKey(base, sub)
+                try:
+                    value, _ = winreg.QueryValueEx(key, "DriverDesc")
+                    name = str(value).strip()
+                    if name:
+                        return name
+                finally:
+                    winreg.CloseKey(key)
+            except OSError:
+                continue
+        return ""
+    finally:
+        winreg.CloseKey(base)
+
+
 def _gpu_windows() -> str:
+    # Registry first (instant), PowerShell/CIM only as a slow fallback.
+    name = _with_timeout(_reg_gpu_name, 3.0, "")
+    if name:
+        return name
     out = _run_quiet([
         "powershell", "-NoProfile", "-Command",
-        "(Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name) -join '; '",
-    ])
+        "(Get-CimInstance Win32_VideoController | Select-Object -First 1 -ExpandProperty Name)",
+    ], timeout=5.0)
     return out or "Unknown (not needed — CPU mode)"
 
 
@@ -214,10 +288,13 @@ def _gpu_linux() -> str:
 
 def _cpu_name() -> str:
     if sys.platform.startswith("win"):
+        name = _with_timeout(_reg_cpu_name, 3.0, "")
+        if name:
+            return name
         out = _run_quiet([
             "powershell", "-NoProfile", "-Command",
             "(Get-CimInstance Win32_Processor | Select-Object -First 1 -ExpandProperty Name)",
-        ])
+        ], timeout=5.0)
         if out:
             return out
     elif sys.platform.startswith("linux"):
