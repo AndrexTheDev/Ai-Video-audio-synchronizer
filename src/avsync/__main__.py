@@ -21,6 +21,15 @@ from pathlib import Path
 
 
 def main(argv: list[str] | None = None) -> int:
+    if os.environ.get("AVSYNC_TRACE"):
+        # Diagnostic aid (support/CI): periodically dump all thread stacks
+        # to stderr so a hung start shows exactly where it is stuck.
+        # Inert unless AVSYNC_TRACE is set.
+        import faulthandler
+
+        faulthandler.enable()
+        faulthandler.dump_traceback_later(10, repeat=True)
+
     parser = argparse.ArgumentParser(prog="avsync", description="AI Video Audio Synchronizer")
     parser.add_argument("--gui", action="store_true", help="desktop GUI (default)")
     parser.add_argument("--dev-server", action="store_true", help="serve the UI in the browser")

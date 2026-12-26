@@ -115,7 +115,8 @@ jobs:
           # forever without a desktop session on the runner).
           $f = Join-Path $env:LOCALAPPDATA "AVSync\synth-check.json"
           if (Test-Path $f) { Remove-Item $f -Force }
-          $p = Start-Process -FilePath "dist\AVSync\AVSync.exe" -ArgumentList @("--synth-check") -PassThru
+          $env:AVSYNC_TRACE = "1"
+          $p = Start-Process -FilePath "dist\AVSync\AVSync.exe" -ArgumentList @("--synth-check") -RedirectStandardError probe-err.txt -RedirectStandardOutput probe-out.txt -PassThru
           $deadline = (Get-Date).AddSeconds(150)
           while ((Get-Date) -lt $deadline -and -not (Test-Path $f) -and -not $p.HasExited) {
             Start-Sleep -Seconds 3
@@ -129,6 +130,15 @@ jobs:
             Write-Host "::warning::PROBE process: cpu=$([math]::Round($proc.CPU,1))s ws=$([math]::Round($proc.WorkingSet64/1MB))MB modules=$modCount"
           } catch { Write-Host "::warning::PROBE process info unavailable" }
           if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+          Start-Sleep -Seconds 2
+          $stack = Get-Content probe-err.txt -Raw -ErrorAction SilentlyContinue
+          if ($stack) {
+            $flat = ($stack -replace "`r`n", " | " -replace "`n", " | ")
+            if ($flat.Length -gt 1800) { $flat = $flat.Substring(0, 1800) }
+            Write-Host "::warning::PROBE stderr stack: $flat"
+          } else {
+            Write-Host "::warning::PROBE stderr empty (hang before Python code? bootloader?)"
+          }
       - name: Install real Piper voice via EXE (runtime proof)
         shell: pwsh
         timeout-minutes: 10
