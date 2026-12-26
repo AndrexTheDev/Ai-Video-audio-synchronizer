@@ -10,13 +10,14 @@ from avsync.engines import ArgosTranslator
 
 
 class _FakeSp:
-    """Char-level tokenizer stand-in: encode -> list of chars, decode joins."""
+    """Char-level tokenizer stand-in: encode_as_pieces -> list of chars.
 
-    def encode(self, s):
+    (Decoding is join + "▁" replacement in the engine, like upstream
+    argostranslate, so the fake needs no decode method.)
+    """
+
+    def encode_as_pieces(self, s):
         return list(s)
-
-    def decode(self, toks):
-        return "".join(toks)
 
 
 class _FakeResult:

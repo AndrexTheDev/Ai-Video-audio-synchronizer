@@ -631,7 +631,10 @@ class ArgosTranslator:
                 flat.append((i, sent))
         if not flat:
             return list(texts)
-        tokenized = [sp.encode(s) for _, s in flat]
+        # CTranslate2 wants token *pieces* (strings), not SentencePiece ids:
+        # sp.encode() returns ints and pybind rejects them. Mirror upstream
+        # argostranslate: encode_as_pieces in, join + detokenize "▁" out.
+        tokenized = [sp.encode_as_pieces(s) for _, s in flat]
         results = ct2.translate_batch(
             tokenized,
             beam_size=4,
@@ -642,7 +645,7 @@ class ArgosTranslator:
         out_map: dict[int, list[str]] = {}
         for (idx, _), res in zip(flat, results):
             toks = res.hypotheses[0] if getattr(res, "hypotheses", None) else []
-            out_map.setdefault(idx, []).append(sp.decode(toks))
+            out_map.setdefault(idx, []).append("".join(toks).replace("▁", " "))
         out: list[str] = []
         for i, text in enumerate(texts):
             joined = " ".join(out_map.get(i, [])).strip()
