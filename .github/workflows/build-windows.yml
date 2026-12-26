@@ -207,7 +207,12 @@ jobs:
             $report = Get-Content $f -Raw
             Write-Host "synth-check.json: $report"
             $ok = ($report -match '"ok":\s*true')
-            if (-not $ok) { Write-Host "::error::Synth check did not pass: $report" }
+            if (-not $ok) {
+              try { $errVal = ($report | ConvertFrom-Json).error } catch { $errVal = "(unparsable report)" }
+              Write-Host "::error::Synth check failed: $errVal"
+              $dlls = (Get-ChildItem "dist\AVSync\_internal" -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'sherpa|onnxruntime' } | Select-Object -First 12 | ForEach-Object { $_.Name }) -join ','
+              Write-Host "::error::Bundle native libs (sherpa/onnxruntime): $dlls"
+            }
           } else {
             # Same honest fallback as the install step: accept only when the
             # runtime was reached AND Defender realtime scanning is still on

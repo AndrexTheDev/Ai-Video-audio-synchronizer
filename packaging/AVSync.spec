@@ -31,7 +31,7 @@ hiddenimports = [
     "avsync.hardware", "avsync.config", "avsync.presets",
 ]
 
-for pkg in ("faster_whisper", "ctranslate2", "sherpa_onnx", "argostranslate", "pywebview", "kokoro_onnx"):
+for pkg in ("faster_whisper", "ctranslate2", "sherpa_onnx", "onnxruntime", "argostranslate", "pywebview", "kokoro_onnx"):
     try:
         d, b, h = collect_all(pkg)
         datas += d
