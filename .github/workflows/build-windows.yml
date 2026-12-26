@@ -91,6 +91,32 @@ jobs:
           }
           if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
           if (-not $runtimeOk) { throw "smoke check failed: runtime not reached" }
+      - name: Probe EXE argument handling (diagnostic)
+        shell: pwsh
+        continue-on-error: true
+        timeout-minutes: 4
+        run: |
+          # Decisive probe: --synth-check without a voice needs no network
+          # and must quickly write synth-check.json and exit. If it does
+          # not, the exe is not reaching our argument modes at all (e.g.
+          # arguments lost in Start-Process -> GUI start -> WebView2 waits
+          # forever without a desktop session on the runner).
+          $f = Join-Path $env:LOCALAPPDATA "AVSync\synth-check.json"
+          if (Test-Path $f) { Remove-Item $f -Force }
+          $p = Start-Process -FilePath "dist\AVSync\AVSync.exe" -ArgumentList @("--synth-check") -PassThru
+          $deadline = (Get-Date).AddSeconds(150)
+          while ((Get-Date) -lt $deadline -and -not (Test-Path $f) -and -not $p.HasExited) {
+            Start-Sleep -Seconds 3
+          }
+          $hasJson = Test-Path $f
+          Write-Host "::warning::PROBE synth-check: json=$hasJson exited=$($p.HasExited)"
+          if ($hasJson) { Write-Host "::warning::PROBE content: $(Get-Content $f -Raw)" }
+          try {
+            $proc = Get-Process -Id $p.Id -ErrorAction Stop
+            $modCount = ($proc.Modules | Measure-Object).Count
+            Write-Host "::warning::PROBE process: cpu=$([math]::Round($proc.CPU,1))s ws=$([math]::Round($proc.WorkingSet64/1MB))MB modules=$modCount"
+          } catch { Write-Host "::warning::PROBE process info unavailable" }
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
       - name: Install real Piper voice via EXE (runtime proof)
         shell: pwsh
         timeout-minutes: 10
