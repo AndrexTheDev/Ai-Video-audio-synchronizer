@@ -42,7 +42,12 @@ def translator(tmp_path, monkeypatch):
 
 
 def _fake_pair(tr, src, dst):
-    tr._cache[(src, dst)] = (_FakeSp(), _FakeCt2())
+    sp = _FakeSp()
+    tr._cache[(src, dst)] = (
+        sp.encode_as_pieces,
+        lambda toks: "".join(toks).replace("▁", " "),
+        _FakeCt2(),
+    )
 
 
 def test_split_sentences():
@@ -113,3 +118,83 @@ def test_installed_pairs_from_disk(translator, tmp_path):
 def test_pair_dir_uses_double_underscore(translator):
     assert translator._pair_dir("en", "pt_BR").name == "en__pt_BR"
     assert translator._pair_dir("pt_BR", "en").name == "pt_BR__en"
+
+
+# ---------------------------------------------------------------------------
+# Legacy BPE packages (bpe.model). Expected values verified byte-identical
+# against upstream argostranslate's BPETokenizer (subword-nmt semantics).
+# ---------------------------------------------------------------------------
+
+_CODES_V01 = "l o\nlo w\nw .\nlow er\nl ower\n"
+_CODES_V02 = "#version: 0.2\nl o\nlo w\nw .\ner </w>\nlow er</w>\n"
+
+
+def test_bpe_parse_codes_versions():
+    from avsync.engines import _bpe_parse_codes
+
+    rank, version = _bpe_parse_codes(_CODES_V01)
+    assert version == (0, 1) and rank[("l", "o")] == 0
+    rank2, version2 = _bpe_parse_codes(_CODES_V02)
+    assert version2 == (0, 2) and rank2[("l", "o")] == 0
+
+
+def test_bpe_segment_word_matches_upstream():
+    from avsync.engines import _bpe_segment_word, _bpe_parse_codes
+
+    rank1, v1 = _bpe_parse_codes(_CODES_V01)
+    assert _bpe_segment_word("lower", rank1, v1) == ["low", "e", "r"]
+    assert _bpe_segment_word("low", rank1, v1) == ["low"]
+    rank2, v2 = _bpe_parse_codes(_CODES_V02)
+    assert _bpe_segment_word("lower", rank2, v2) == ["low", "e", "r"]
+    assert _bpe_segment_word("low", rank2, v2) == ["lo", "w"]  # v0.2 </w> quirk
+    assert _bpe_segment_word("x", rank1, v1) == ["x"]
+
+
+def test_bpe_tokenizer_roundtrip(tmp_path):
+    pytest.importorskip("sacremoses")
+    from avsync.engines import _BpeTokenizer
+
+    p = tmp_path / "bpe.model"
+    p.write_text(_CODES_V01, encoding="utf-8")
+    tok = _BpeTokenizer(p, "en", "de")
+    enc = tok.encode("Hello lower world.")
+    assert enc == [
+        "H@@", "e@@", "l@@", "lo", "low@@", "e@@", "r",
+        "w@@", "o@@", "r@@", "l@@", "d", ".",
+    ]
+    assert tok.decode(enc) == "Hello lower world."
+
+
+def test_bpe_pair_counts_as_installed(translator, tmp_path):
+    d = tmp_path / "argos" / "fr__de"
+    (d / "model").mkdir(parents=True)
+    (d / "bpe.model").write_bytes(b"x")
+    assert translator._pair_installed("fr", "de")
+    assert translator.installed_pairs() == {("fr", "de")}
+
+
+def test_load_pair_prefers_bpe_when_no_sentencepiece(translator, tmp_path, monkeypatch):
+    import sys
+    import types
+
+    pytest.importorskip("sacremoses")
+    d = tmp_path / "argos" / "en__de"
+    (d / "model").mkdir(parents=True)
+    (d / "bpe.model").write_text(_CODES_V01, encoding="utf-8")
+    (d / "metadata.json").write_text(
+        '{"from_code": "en", "to_code": "de"}', encoding="utf-8"
+    )
+
+    fake_ct2_mod = types.ModuleType("ctranslate2")
+
+    class _Translator:
+        def __init__(self, path, device=None):
+            self.path = path
+
+    fake_ct2_mod.Translator = _Translator
+    monkeypatch.setitem(sys.modules, "ctranslate2", fake_ct2_mod)
+
+    encode, decode, ct2 = translator._load_pair("en", "de")
+    assert encode("lower") == ["low@@", "e@@", "r"]
+    assert decode(["low@@", "e@@", "r"]) == "lower"
+    assert isinstance(ct2, _Translator)
