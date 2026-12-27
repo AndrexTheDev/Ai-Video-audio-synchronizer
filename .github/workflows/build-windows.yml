@@ -315,7 +315,11 @@ jobs:
               Write-Host "::error::Demucs pack install failed: $errVal"
               try {
                 $traceVal = ($report | ConvertFrom-Json).traceback
-                if ($traceVal) { Write-Host "::error::Demucs traceback: $traceVal" }
+                if ($traceVal) {
+                  $traceVal = $traceVal -replace '[\r\n]+', ' | '
+                  if ($traceVal.Length -gt 12000) { $traceVal = $traceVal.Substring($traceVal.Length - 12000) }
+                  Write-Host "::error::Demucs traceback: $traceVal"
+                }
               } catch {}
             }
           } else {
