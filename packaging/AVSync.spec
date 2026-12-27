@@ -28,7 +28,7 @@ binaries = []
 hiddenimports = [
     "avsync.api", "avsync.pipeline", "avsync.engines", "avsync.catalog",
     "avsync.emotion", "avsync.media", "avsync.timefit", "avsync.segments",
-    "avsync.hardware", "avsync.config", "avsync.presets",
+    "avsync.hardware", "avsync.config", "avsync.presets", "avsync.acceleration",
 ]
 
 for pkg in (

@@ -222,7 +222,7 @@ Voice cloning (studio pack) is the only route to "sounds like the same person" �
 3. **Progress** — pipeline stepper (Extract → Listen → Translate → Voices → Mix) with per-stage progress bars, elapsed/ETA, **Cancel** button. Jobs run as cancellable child processes.
 4. **Review & edit** — segment table (time, speaker chip, original, translation, emotion dot, ⚠ length warning). Edit inline; "Re-time" happens automatically. Voice per speaker dropdowns at the top.
 5. **Model Manager** — packs with sizes: Whisper models, VAD, Piper voices per language, Kokoro, Argos pairs, SenseVoice emotion pack, Demucs pack, LLM translation pack. Download (with SHA-256 verification), delete, disk usage. Nothing is bundled that isn't needed.
-6. **Settings** — threads, output folder, loudness preset (−16 LUFS / −14 LUFS), hardware acceleration toggles (Vulkan/CoreML are Apple-only; on Windows: CPU thread count + optional CUDA llama.cpp), about/licenses page listing every bundled component.
+6. **Settings** — threads, output folder, loudness preset (−16 LUFS / −14 LUFS), hardware acceleration toggles (CPU by default; optional Windows DirectML for Kokoro on a compatible iGPU with ≥16 GB RAM, with CPU fallback; Demucs stays CPU), about/licenses page listing every bundled component.
 
 **Interaction details:** drag-and-drop anywhere (file association for video extensions), keyboard-friendly table editing, all background work cancellable, crash-safe (partial renders kept in a temp job folder under `%LOCALAPPDATA%`).
 

@@ -81,6 +81,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", default="", help="output video path (CLI mode)")
     parser.add_argument("--profile", default="balanced", choices=["light", "balanced", "quality"])
     parser.add_argument("--background", default="voice_only", choices=["voice_only", "duck", "music"])
+    parser.add_argument("--acceleration", choices=["cpu", "directml"], default=None,
+                        help="Kokoro execution provider (DirectML is Windows-only and opt-in)")
     args = parser.parse_args(argv)
 
     # Absolute imports on purpose: PyInstaller runs this file as a
@@ -121,17 +123,26 @@ def main(argv: list[str] | None = None) -> int:
         return _run_synth_check(args.synth_check)
 
     if args.kokoro_check is not None:
-        return _run_kokoro_check(args.kokoro_check)
+        saved_acceleration = config.load_settings().acceleration
+        return _run_kokoro_check(
+            args.kokoro_check, acceleration=args.acceleration or saved_acceleration
+        )
 
     if args.demucs_check:
         return _run_demucs_check()
 
     if args.check:
+        from avsync.acceleration import directml_status
         from avsync.hardware import detect_hardware, recommend_for
 
         hw = detect_hardware()
         rec = recommend_for(hw.ram_total_mb, hw.cpu_cores_logical)
-        print(json.dumps({"hardware": hw.to_dict(), "recommendation": rec.to_dict()}, indent=2))
+        requested = args.acceleration or config.load_settings().acceleration
+        print(json.dumps({
+            "hardware": hw.to_dict(),
+            "recommendation": rec.to_dict(),
+            "acceleration": directml_status(hw, requested),
+        }, indent=2))
         return 0
 
     if args.cli_videos:
@@ -330,7 +341,7 @@ def _run_synth_check(voice_id: str) -> int:
     return 0 if report["ok"] else 1
 
 
-def _run_kokoro_check(voice_id: str) -> int:
+def _run_kokoro_check(voice_id: str, acceleration: str = "cpu") -> int:
     """End-to-end proof that the Kokoro pack synthesizes audible speech.
 
     Writes kokoro-check.json next to the other reports in app-data and
@@ -345,7 +356,7 @@ def _run_kokoro_check(voice_id: str) -> int:
 
     report: dict = {"ok": False, "voice_id": voice_id}
     try:
-        tts = KokoroTts()
+        tts = KokoroTts(acceleration=acceleration)
         if not tts.available():
             raise RuntimeError(
                 "Kokoro pack is not downloaded. Install it first, e.g.: "
@@ -356,8 +367,10 @@ def _run_kokoro_check(voice_id: str) -> int:
         ]
         chosen = candidates[0] if candidates else "af_heart"
         report["voice_id"] = chosen
+        report["acceleration"] = tts.last_decision or {"requested": acceleration}
         out_path = str(config.app_data_dir() / "kokoro-check.wav")
         duration = tts.synth("Hello, this is a test of the voice.", chosen, 1.0, out_path)
+        report["acceleration"] = tts.last_decision or {"requested": acceleration}
         samples, sr = read_wav_pcm16(out_path)
         # read_wav_pcm16 returns raw int16; normalize before squaring.
         pcm = np.asarray(samples, dtype=np.float32).reshape(-1) / 32768.0
@@ -482,6 +495,7 @@ def _cli_cfg(args, demo: bool, settings, video_path: str, output_path: str = "")
         threads=settings.threads,
         loudness_lufs=settings.loudness_lufs,
         whisper_model=settings.whisper_model,
+        acceleration=getattr(args, "acceleration", None) or settings.acceleration,
         demo_mode=demo,
         calibrated_cps=dict(settings.calibrated_cps or {}),
     )

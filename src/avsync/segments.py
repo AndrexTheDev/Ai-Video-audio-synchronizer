@@ -13,6 +13,8 @@ import json
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from .acceleration import normalize_acceleration
+
 
 @dataclass
 class EmotionResult:
@@ -131,10 +133,14 @@ class JobConfig:
     threads: int = 0
     loudness_lufs: float = -16.0
     whisper_model: str = ""
+    acceleration: str = "cpu"             # cpu | directml (Kokoro only)
     demo_mode: bool = False
     # Snapshot of learned speaking rates (voice|lang -> chars/sec) used for
     # translation length budgets in this job. See config.Settings.
     calibrated_cps: dict = field(default_factory=dict)
+
+    def __post_init__(self):
+        self.acceleration = normalize_acceleration(self.acceleration)
 
     @classmethod
     def from_dict(cls, data: dict) -> "JobConfig":

@@ -109,6 +109,7 @@ async function init() {
     BOOT = await callApi("get_bootstrap");
     renderModels();
     updateEmotionHdState();
+    updateDirectmlState();
   });
 
   renderProfileCards($("#profileCards"), selectedProfile, (p) => {
@@ -131,10 +132,13 @@ async function init() {
   $("#embedSubs").checked = BOOT.settings.embed_subtitles !== false;
   $("#diarizationChk").checked = BOOT.settings.diarization !== false;
   $("#emotionHdChk").checked = BOOT.settings.emotion_hd !== false;
-  ["bgMode", "translatorSel", "embedSubs", "diarizationChk", "emotionHdChk"].forEach((id) => {
+  $("#directmlChk").checked = BOOT.settings.acceleration === "directml";
+  updateDirectmlState();
+  ["bgMode", "translatorSel", "embedSubs", "diarizationChk", "emotionHdChk", "directmlChk"].forEach((id) => {
     const el = document.getElementById(id);
     if (el) el.addEventListener("change", clearPresetVisual);
   });
+  $("#directmlChk").addEventListener("change", updateDirectmlState);
   renderCalibration();
 
   renderModels();
@@ -155,6 +159,28 @@ function updateEmotionHdState() {
   const hd = compById("sensevoice-hd");
   const el = $("#emotionHdState");
   if (hd && el) el.textContent = hd.installed ? "SenseVoice HD labels are active ✓" : "Tip: the Emotion HD pack (Models tab) makes labels smarter for EN/ZH/JA/KO audio.";
+}
+
+function updateDirectmlState() {
+  const el = $("#directmlState");
+  const checkbox = $("#directmlChk");
+  if (!el || !checkbox || !BOOT) return;
+  const status = BOOT.acceleration || {};
+  const savedDirectml = status.requested === "directml";
+  if (checkbox.checked) {
+    if (status.active && savedDirectml) {
+      el.textContent = "DirectML requested for Kokoro; CPU fallback is available.";
+    } else if (status.eligible && status.provider_available) {
+      el.textContent = "DirectML will be used for Kokoro when you start; CPU fallback remains available.";
+    } else {
+      el.textContent = `DirectML requested, but ${status.message || "it is not available"} CPU will be used.`;
+    }
+  } else if (savedDirectml) {
+    el.textContent = "CPU mode selected; DirectML will be disabled when you save or start.";
+  } else {
+    el.textContent = status.message || "CPU mode (default). DirectML is optional for Kokoro only.";
+  }
+  checkbox.title = el.textContent;
 }
 
 let applyingPreset = false;
@@ -314,6 +340,7 @@ function currentConfigPatch() {
     embed_subtitles: $("#embedSubs").checked,
     diarization: $("#diarizationChk").checked,
     emotion_hd: $("#emotionHdChk").checked,
+    acceleration: $("#directmlChk").checked ? "directml" : "cpu",
   };
 }
 
@@ -321,8 +348,14 @@ $("#startBtn").addEventListener("click", async () => {
   const path = $("#videoPath").value.trim();
   if (!path) { toast("Drop a video first — anything you like, in any language.", true); return; }
   const patch = { video_path: path, ...currentConfigPatch() };
-  callApi("save_settings", { patch: { target_lang: patch.target_lang, profile: patch.profile, background_mode: patch.background_mode, translator: patch.translator, embed_subtitles: patch.embed_subtitles, diarization: patch.diarization, emotion_hd: patch.emotion_hd, source_lang: patch.source_lang } },
-    [{ target_lang: patch.target_lang, profile: patch.profile, background_mode: patch.background_mode, translator: patch.translator, embed_subtitles: patch.embed_subtitles, diarization: patch.diarization, emotion_hd: patch.emotion_hd, source_lang: patch.source_lang }]);
+  const settingsPatch = {
+    target_lang: patch.target_lang, profile: patch.profile,
+    background_mode: patch.background_mode, translator: patch.translator,
+    embed_subtitles: patch.embed_subtitles, diarization: patch.diarization,
+    emotion_hd: patch.emotion_hd, source_lang: patch.source_lang,
+    acceleration: patch.acceleration,
+  };
+  callApi("save_settings", { patch: settingsPatch }, [settingsPatch]);
   $("#jobPanel").classList.remove("hidden");
   $("#jobTitle").textContent = "Transcribing…";
   buildStepper();
@@ -622,6 +655,7 @@ async function refreshBoot() {
   renderModels();
   renderRecent();
   updateEmotionHdState();
+  updateDirectmlState();
 }
 function downloadOne(id) {
   callApi("download_component", { component_id: id, ctx_patch: {} }, [id, {}]);
@@ -647,8 +681,14 @@ $("#saveSettingsBtn").addEventListener("click", async () => {
   const patch = {
     threads: parseInt($("#setThreads").value || "0", 10),
     loudness_lufs: parseFloat($("#setLoudness").value),
+    acceleration: $("#directmlChk").checked ? "directml" : "cpu",
   };
   const r = await callApi("save_settings", { patch }, [patch]);
+  if (r.ok && BOOT) {
+    BOOT.settings.acceleration = patch.acceleration;
+    BOOT = await callApi("get_bootstrap");
+    updateDirectmlState();
+  }
   toast(r.ok ? "Saved ✓" : (r.error || "Save failed"), !r.ok);
 });
 $("#resetWizardBtn").addEventListener("click", async () => {

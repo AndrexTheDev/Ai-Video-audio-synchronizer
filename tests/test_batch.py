@@ -141,3 +141,35 @@ def test_api_start_batch_runs_queue(monkeypatch, tmp_path):
         time.sleep(0.05)
     assert [i["status"] for i in st["items"]] == ["done", "done"]
     assert st["items"][0]["output_path"].endswith("_de_dubbed.mp4")
+
+
+def test_api_batch_propagates_acceleration(monkeypatch, tmp_path):
+    import time
+
+    monkeypatch.setenv("AVSYNC_HOME", str(tmp_path))
+    import avsync.api as api_mod
+
+    seen = []
+
+    class _ApiFakePipeline(_FakePipeline):
+        def __init__(self, progress=None, log=None, cancel=None, hardware=None):
+            super().__init__({})
+
+        def transcribe_phase(self, cfg):
+            seen.append(cfg.acceleration)
+            return super().transcribe_phase(cfg)
+
+    monkeypatch.setattr(api_mod, "Pipeline", _ApiFakePipeline)
+    api = api_mod.Api(demo_mode=True)
+    assert api.start_batch(
+        ["/v/a.mp4", "/v/b.mp4"], {"acceleration": "directml"}
+    )["ok"] is True
+
+    deadline = time.time() + 15
+    while time.time() < deadline:
+        status = api.get_batch_status()
+        if not status["running"] and status["items"]:
+            break
+        time.sleep(0.05)
+    assert [item["status"] for item in status["items"]] == ["done", "done"]
+    assert seen == ["directml", "directml"]

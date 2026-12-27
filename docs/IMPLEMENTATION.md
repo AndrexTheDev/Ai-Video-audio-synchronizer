@@ -117,8 +117,11 @@ speaker and emotion in its prompt (`engines.build_llm_prompt`).
   `gc.collect()` before the next stage loads.
 * ASR audio is decoded once to an int16 buffer (~115 MB per hour) and
   sliced in memory for diarization/emotion — no repeated WAV reads.
-* iGPU: detected and displayed, **never required**. Vulkan/DirectML stay
-  off by default (shared memory would starve Windows on 8 GB).
+* iGPU: detected and displayed, **never required**. DirectML is opt-in for
+  Kokoro only on Windows with a detected integrated GPU and ≥16 GB RAM;
+  CPU remains the default and fallback. Whisper, Piper, SenseVoice and
+  Demucs stay on CPU. No Vulkan path is enabled by this change; Vulkan remains
+  a watch-list item.
 
 ## 6. First-run wizard & catalog (`catalog.py`)
 
@@ -170,14 +173,18 @@ Bundled-vs-downloaded core items are represented honestly in the UI
 
 ## 9. Testing
 
-`python -m pytest -q` — 94 tests, no model downloads:
+`python -m pytest -q` — 105 tests, no model downloads:
 
 * emotion: synthetic loud/fast (→happy/angry, arousal>0.72), quiet/slow
   monotone (→sad), at-reference (→neutral), short high question
   (→surprised), HD fusion/parsing, delivery scaling.
 * time-fit: immediate fit, speed-up+stretch, overflow reporting,
   slow-to-fill, emotion speed as starting point.
-* hardware: the 8 GB/4-core target → Balanced/small; thread caps.
+* hardware: the 8 GB/4-core target → Balanced/small; thread caps;
+  multi-adapter iGPU detection and DirectML eligibility/fallback policy.
+* acceleration: CPU remains the default with a DirectML runtime installed;
+  Kokoro session/inference failures retry once on CPU; Demucs always passes
+  `providers="cpu"` because upstream reports unsafe DirectML stems.
 * catalog/downloader: unique ids, locked core, LLM dependency pull-in,
   file:// download + checksum, zip-slip blocked, char budgets.
 * pipeline: FakeAsr segmentation, job.json round-trip, **full demo dub**
@@ -202,8 +209,13 @@ Bundled-vs-downloaded core items are represented honestly in the UI
 * Per-voice Piper licenses: `docs/VOICE_LICENSES.md` records the shipped
   MODEL_CARD and training-chain review. Restricted/unclear entries are
   badged in the UI; default selection is not a commercial license approval.
-* Roadmap (next): optional Vulkan acceleration toggle for iGPUs with ≥16 GB,
-  and laughter tags via Supertonic if maintenance resumes.
+* **Optional DirectML for Kokoro** (`acceleration.py`): persisted `cpu` /
+  `directml` setting, Windows + ≥16 GB RAM + detected-iGPU gate, explicit
+  provider selection and one CPU retry. The Windows build installs
+  `onnxruntime-directml==1.23.0`; source installs can use the `directml`
+  extra. Demucs DirectML is deliberately excluded (upstream reports ~31 GB
+  VRAM and incorrect stems). Vulkan remains a watch-list item and is not
+  enabled by this change; Supertonic laughter tags remain a watch-list item.
 
 ### Implemented in v0.2
 
@@ -317,5 +329,6 @@ Bundled-vs-downloaded core items are represented honestly in the UI
   findings are recorded in `docs/VOICE_LICENSES.md`; the catalog exposes a
   review status and the UI shows a warning badge. Public-domain alternatives
   are available for the real English demo/CI speech path.
-* Roadmap (next): optional Vulkan acceleration toggle for iGPUs with ≥16 GB,
-  and laughter tags via Supertonic if maintenance resumes.
+* **Optional DirectML for Kokoro**: see `acceleration.py` and the testing
+  section above. It is opt-in, Windows/iGPU/≥16 GB gated, and always retains
+  a CPU fallback. Supertonic laughter tags remain a watch-list item.

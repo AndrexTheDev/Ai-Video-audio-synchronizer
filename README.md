@@ -58,13 +58,15 @@ Honest limits: no free CPU model re-enacts a performance 1:1 (no real laughter, 
 | Translation | Argos Translate / OPUS-MT int8 | MIT/CC0 + CC-BY models | offline, English pivoting any→any |
 | Translation+ (optional) | Qwen2.5-1.5B via llama.cpp | Apache-2.0/MIT | sees context + length budget |
 | Text-to-speech | Piper voices via sherpa-onnx | Apache-2.0 runtime; per-voice dataset/training-chain review shown in-app | German/EN/ES/FR/IT/PT/NL/RU/ZH… |
-| TTS quality (optional) | Kokoro-82M ONNX int8 | Apache-2.0 | more natural EN/ES/FR/IT/PT (no German) |
-| Music separation (optional) | Demucs ONNX | MIT | keep soundtrack, replace dialogue |
+| TTS quality (optional) | Kokoro-82M ONNX int8 | Apache-2.0 | more natural EN/ES/FR/IT/PT (no German); optional Windows DirectML for compatible iGPUs with ≥16 GB RAM |
+| Music separation (optional) | Demucs ONNX | MIT | keep soundtrack, replace dialogue; CPU only (DirectML is unsafe for this graph) |
 | GUI | Python + pywebview (Edge WebView2) | BSD/MIT | no Chromium bloat to download |
 
 Excluded on purpose (license): NLLB-200, F5-TTS weights, XTTS-v2, Spark-TTS — all non-commercial. Voice-cloning “studio” engines are a roadmap item, not the default.
 
 Piper voice cards are reviewed individually, including their training chain; restricted or unclear entries are badged in the Models tab. See [the voice license review](docs/VOICE_LICENSES.md) before commercial use or redistribution.
+
+Optional **DirectML for Kokoro** is off by default. Enable it in Create/Settings only on a detected Windows iGPU with at least 16 GB RAM; AVSync falls back to CPU if the provider or inference fails. Whisper, Piper, SenseVoice and Demucs remain on CPU. Source installs can use `pip install -e ".[directml]"` on Windows; packaged Windows builds include the runtime.
 
 ## Run from source (Windows / Linux / macOS)
 
@@ -192,11 +194,13 @@ a canned EN→DE project with two speakers and eight emotional lines. Press
 
 ## Status
 
-v0.4 — complete pipeline + UI + wizard + packaging. 94 unit tests pass
+v0.4 — complete pipeline + UI + wizard + packaging. 105 unit tests pass
 locally; the model-free suite runs on Ubuntu and Windows in CI. The Windows
 CI job additionally runs real-engine proofs inside the packaged exe (ffmpeg + Whisper + Argos + Piper + Kokoro
 + Demucs, see above). Models/voices still download on the user's PC at
 first start (by design — keeps the installer tiny and works offline
 after). See `docs/IMPLEMENTATION.md` for the honest list of remaining
-polish items, including the later accelerator / laughter-tag roadmap items.
-The completed Piper voice-card review is in `docs/VOICE_LICENSES.md`.
+polish items, including the later laughter-tag roadmap item. Optional
+Kokoro DirectML acceleration and its CPU fallback are implemented; Vulkan
+and Supertonic remain watch-list items. The completed Piper voice-card
+review is in `docs/VOICE_LICENSES.md`.

@@ -80,6 +80,28 @@ def test_kokoro_check_gb_voice_uses_en_gb(home):
     assert create_calls[0][3] == "en-gb"
 
 
+def test_kokoro_check_honours_saved_acceleration(home, monkeypatch):
+    from avsync import acceleration as accel
+    from avsync import config
+    from avsync.hardware import HardwareInfo
+
+    # Make the unsupported-host fallback deterministic on Windows CI too.
+    monkeypatch.setattr(accel.sys, "platform", "linux")
+    monkeypatch.setattr(
+        "avsync.hardware.detect_hardware",
+        lambda: HardwareInfo(ram_total_mb=8192, gpu_is_integrated=False),
+    )
+    _install_fake_pack(home)
+    config.save_settings(config.Settings(acceleration="directml"))
+    assert cli.main(["--kokoro-check", "af_heart"]) == 0
+    report = json.loads((home / "kokoro-check.json").read_text(encoding="utf-8"))
+    assert report["acceleration"]["requested"] == "directml"
+    # This Linux test host cannot use DirectML; the check must still succeed
+    # through the automatic CPU fallback.
+    assert report["acceleration"]["active"] is False
+    assert report["acceleration"]["providers"] == ["CPUExecutionProvider"]
+
+
 def test_kokoro_check_without_pack_fails_cleanly(home):
     code = cli.main(["--kokoro-check", "af_heart"])
     assert code == 1

@@ -1,9 +1,10 @@
 """Hardware detection and profile recommendation.
 
 Design target: a normal laptop with an integrated GPU (iGPU) and 8 GB DDR4
-RAM. AVSync is CPU-only by design (the iGPU is never required — shared-memory
-iGPUs make poor AI accelerators and would starve the OS), and every stage
-loads/unloads its model one at a time so peak RAM stays predictable.
+RAM. AVSync is CPU-only by default (the iGPU is never required — shared-memory
+iGPUs make poor AI accelerators and would starve the OS). Optional DirectML
+is limited to Kokoro on Windows with ≥16 GB RAM and an explicit opt-in; every
+stage still loads/unloads its model one at a time so peak RAM stays predictable.
 
 The recommendation logic is a pure function (`recommend_for`) so it can be
 unit-tested for the 8 GB target machine without real hardware.
@@ -28,6 +29,7 @@ class HardwareInfo:
     ram_total_mb: int = 0
     ram_available_mb: int = 0
     gpu_name: str = "Unknown (not needed — CPU mode)"
+    gpu_is_integrated: bool = False
 
     def to_dict(self) -> dict:
         return {
@@ -37,6 +39,7 @@ class HardwareInfo:
             "ram_total_mb": self.ram_total_mb,
             "ram_available_mb": self.ram_available_mb,
             "gpu_name": self.gpu_name,
+            "gpu_is_integrated": self.gpu_is_integrated,
         }
 
 
@@ -233,13 +236,14 @@ def _reg_cpu_name() -> str:
         winreg.CloseKey(key)
 
 
-def _reg_gpu_name() -> str:
+def _reg_gpu_names() -> list[str]:
     import winreg
 
     base = winreg.OpenKey(
         winreg.HKEY_LOCAL_MACHINE,
         r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}",
     )
+    names: list[str] = []
     try:
         idx = 0
         while True:
@@ -256,30 +260,93 @@ def _reg_gpu_name() -> str:
                     value, _ = winreg.QueryValueEx(key, "DriverDesc")
                     name = str(value).strip()
                     if name:
-                        return name
+                        names.append(name)
                 finally:
                     winreg.CloseKey(key)
             except OSError:
                 continue
-        return ""
+        return names
     finally:
         winreg.CloseKey(base)
 
 
-def _gpu_windows() -> str:
+def _reg_gpu_name() -> str:
+    names = _reg_gpu_names()
+    return names[0] if names else ""
+
+
+def is_integrated_gpu_name(name: str) -> bool:
+    """Conservative, best-effort integrated-GPU classification.
+
+    A missing/unknown name is never treated as an iGPU.  Discrete product
+    families are excluded explicitly because names such as Intel Arc and
+    AMD Radeon RX also contain vendor/graphics words.
+    """
+    value = (name or "").lower()
+    if not value or "unknown" in value:
+        return False
+    if any(marker in value for marker in (
+        "arc", "geforce", "quadro", "rtx", "gtx",
+    )) or re.search(r"radeon.*\b(?:rx|pro)\b", value):
+        return False
+    if "intel" in value and any(marker in value for marker in (
+        "uhd graphics", "iris", "hd graphics", "graphics 5", "graphics 6",
+    )):
+        return True
+    if "amd" in value or "radeon" in value:
+        mobile = re.search(r"\b\d{3,4}m\b", value)
+        if re.search(r"\b\d{4}\b", value) and not mobile:
+            return False
+        if "radeon" in value and "graphics" in value:
+            return True
+        # Common APU names include a mobile suffix (780M, 890M, ...).
+        if mobile:
+            return True
+    return False
+
+
+def _preferred_gpu_info(names: list[str]) -> tuple[str, bool]:
+    """Pick a usable integrated adapter for display and DirectML gating.
+
+    A laptop can expose both a discrete GPU and its integrated GPU through
+    the Windows driver registry.  Keep the integrated adapter visible when
+    one exists; with no confident iGPU match, retain the first name and the
+    conservative ``False`` eligibility result.
+    """
+    if not names:
+        return "Unknown (not needed — CPU mode)", False
+    integrated = [name for name in names if is_integrated_gpu_name(name)]
+    return (integrated[0] if integrated else names[0]), bool(integrated)
+
+
+def _gpu_windows_info() -> tuple[str, bool]:
     # Registry only. PowerShell/CIM fallbacks can stall for minutes on
-    # some machines (WMI first-indexing) and must never block app start;
-    # the GPU name is cosmetic — "Unknown" is a perfectly good answer.
-    name = _with_timeout(_reg_gpu_name, 3.0, "")
-    return name or "Unknown (not needed — CPU mode)"
+    # some machines (WMI first-indexing) and must never block app start.
+    names = _with_timeout(_reg_gpu_names, 3.0, [])
+    return _preferred_gpu_info(names)
+
+
+def _gpu_windows() -> str:
+    return _gpu_windows_info()[0]
+
+
+def _gpu_linux_names() -> list[str]:
+    out = _run_quiet(["lspci"])
+    names = []
+    for line in out.splitlines():
+        if "VGA compatible controller" in line or "3D controller" in line:
+            name = re.sub(r"^.*controller:\s*", "", line).strip()[:80]
+            if name:
+                names.append(name)
+    return names
+
+
+def _gpu_linux_info() -> tuple[str, bool]:
+    return _preferred_gpu_info(_gpu_linux_names())
 
 
 def _gpu_linux() -> str:
-    out = _run_quiet(["lspci"])
-    for line in out.splitlines():
-        if "VGA compatible controller" in line or "3D controller" in line:
-            return re.sub(r"^.*controller:\s*", "", line).strip()[:80]
-    return "Unknown (not needed — CPU mode)"
+    return _gpu_linux_info()[0]
 
 
 def _cpu_name() -> str:
@@ -318,10 +385,11 @@ def detect_hardware() -> HardwareInfo:
             total_mb = avail_mb = 0
 
     gpu = "Unknown (not needed — CPU mode)"
+    gpu_is_integrated = False
     if sys.platform.startswith("win"):
-        gpu = _gpu_windows()
+        gpu, gpu_is_integrated = _gpu_windows_info()
     elif sys.platform.startswith("linux"):
-        gpu = _gpu_linux()
+        gpu, gpu_is_integrated = _gpu_linux_info()
 
     os_name = f"{platform.system()} {platform.release()}".strip() or platform.system()
     return HardwareInfo(
@@ -331,4 +399,5 @@ def detect_hardware() -> HardwareInfo:
         ram_total_mb=total_mb,
         ram_available_mb=avail_mb,
         gpu_name=gpu,
+        gpu_is_integrated=gpu_is_integrated,
     )
