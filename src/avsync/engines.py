@@ -1050,6 +1050,29 @@ class PiperCliTts:
         return media.wav_duration(str(out_path))
 
 
+def _kokoro_lang(voice_id: str) -> str:
+    """espeak-ng language code for a Kokoro voice id.
+
+    kokoro-onnx phonemizes with espeak-ng, which needs codes like
+    'en-us' / 'en-gb' / 'fr-fr'; the catalog voices carry plain ISO
+    langs, so map the well-known voice-id prefixes explicitly.
+    """
+    if voice_id.startswith(("af_", "am_")):
+        return "en-us"
+    if voice_id.startswith(("bf_", "bm_")):
+        return "en-gb"
+    if voice_id.startswith(("ef_", "em_")):
+        return "es-es"
+    if voice_id.startswith("ff_"):
+        return "fr-fr"
+    if voice_id.startswith(("if_", "im_")):
+        return "it-it"
+    if voice_id.startswith(("pf_", "pm_")):
+        return "pt-br"
+    voice = _VOICE_BY_ID.get(voice_id)
+    return (voice.lang if voice else "") or "en"
+
+
 class KokoroTts:
     """Optional Kokoro-82M pack via the kokoro-onnx pip package."""
 
@@ -1081,8 +1104,11 @@ class KokoroTts:
                     "pipeline does not need it — Piper voices are the default."
                 ) from exc
             self._kokoro = Kokoro(str(files[0]), str(files[1]))
+        lang = _kokoro_lang(voice_id)
         try:
-            result = self._kokoro.create(text, voice=voice_id, speed=float(speed))
+            result = self._kokoro.create(
+                text, voice=voice_id, speed=float(speed), lang=lang
+            )
         except TypeError:
             result = self._kokoro.create(text, voice_id, float(speed))
         if isinstance(result, tuple) and len(result) == 2:
