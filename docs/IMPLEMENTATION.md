@@ -170,7 +170,7 @@ Bundled-vs-downloaded core items are represented honestly in the UI
 
 ## 9. Testing
 
-`python -m pytest -q` — 88 tests, no model downloads:
+`python -m pytest -q` — 90 tests, no model downloads:
 
 * emotion: synthetic loud/fast (→happy/angry, arousal>0.72), quiet/slow
   monotone (→sad), at-reference (→neutral), short high question
@@ -263,7 +263,10 @@ Bundled-vs-downloaded core items are represented honestly in the UI
   (`scripts/make_demo_video.py` Piper mode; tone-burst fallback when
   no voice is present), then dubs it headlessly (`--cli-video`):
   EN speech → Whisper → Argos → German Piper → mux, verified by an
-  ffprobe audio-stream check on the output.
+  ffprobe audio-stream check on the output. The headless installer uses the
+  same profile-selected Whisper model as the CLI dub, and CI rejects the
+  demo script's tone-burst fallback so the speech proof cannot silently
+  degrade.
 * **Argos via CTranslate2 directly**: recent `argostranslate` releases
   drag in torch (via stanza/spacy), which stays out of the bundle. The
   engine therefore downloads `.argosmodel` zips from the public argospm

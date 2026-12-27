@@ -248,12 +248,17 @@ def _run_install_component(component_id: str, profile: str = "balanced") -> int:
     """Headless install of any catalog component (ffmpeg, asr-model, ...).
 
     The Windows CI job uses this to stage the real ffmpeg binary and the
-    Whisper tiny model through the exact wizard paths before the
-    end-to-end dubbing proof. Writes install-component.json.
+    profile-selected Whisper model through the exact wizard paths before
+    the end-to-end dubbing proof. Writes install-component.json.
     """
     from avsync import catalog, config
 
-    ctx = catalog.DownloadContext(target_lang="de", profile=profile)
+    # Match Api._ctx()/Pipeline: an empty settings override means the
+    # selected profile's model, not DownloadContext's balanced default.
+    ctx = catalog.DownloadContext(
+        target_lang="de", profile=profile,
+        whisper_model=catalog.PROFILE_INFO[profile]["whisper_model"],
+    )
     comp = catalog.component_by_id(component_id, ctx)
     if comp is None:
         print(f"Unknown component id: {component_id!r}", file=sys.stderr)

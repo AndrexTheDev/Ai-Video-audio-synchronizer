@@ -161,3 +161,26 @@ def test_frozen_noconsole_streams_are_writable(monkeypatch):
     sys.stderr.write("null stderr")
     sys.stdout.flush()
     sys.stderr.flush()
+
+
+def test_install_component_uses_profile_whisper_model(home, monkeypatch):
+    """The headless installer and CLI dub must stage the same model."""
+    import sys
+    import types
+
+    seen = []
+    fake_utils = types.ModuleType("faster_whisper.utils")
+
+    def download_model(model):
+        seen.append(model)
+        return str(home / "whisper-model")
+
+    fake_utils.download_model = download_model
+    fake_pkg = types.ModuleType("faster_whisper")
+    fake_pkg.__path__ = []
+    fake_pkg.utils = fake_utils
+    monkeypatch.setitem(sys.modules, "faster_whisper", fake_pkg)
+    monkeypatch.setitem(sys.modules, "faster_whisper.utils", fake_utils)
+
+    assert cli.main(["--install-component", "asr-model", "--profile", "light"]) == 0
+    assert seen == ["base"]
