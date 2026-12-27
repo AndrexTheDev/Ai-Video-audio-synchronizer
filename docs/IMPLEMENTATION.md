@@ -276,6 +276,13 @@ Bundled-vs-downloaded core items are represented honestly in the UI
   Continue-on-error per item, cancel between items, duplicate outputs
   deduped with `_2` suffixes, calibrations merged across items. CI
   proves it by dubbing two videos back to back through the exe.
+* **Kokoro proven in CI**: `--kokoro-check` headless mode mirrors the
+  Piper `--synth-check`; CI installs the kokoro-pack (~140 MB) through
+  the exe and synthesizes a line with `af_heart`. Fixes that came with
+  it: per-voice espeak `lang` now passed to kokoro-onnx (en-us/en-gb/
+  es/fr/it/pt-br by voice-id prefix — previously always en-us), and the
+  spec now collects `espeakng_loader` + `phonemizer` so the bundled
+  espeak-ng shared library/data actually ship in the exe.
 * **Legacy BPE Argos packages** supported: pairs whose `.argosmodel`
   ships `bpe.model` instead of `sentencepiece.model` now load too —
   Moses tokenize/normalize via sacremoses + a compact subword-nmt BPE

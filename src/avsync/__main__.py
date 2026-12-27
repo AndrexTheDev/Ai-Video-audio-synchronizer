@@ -53,6 +53,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="download + install any catalog component (e.g. ffmpeg, asr-model), then exit")
     parser.add_argument("--synth-check", metavar="VOICE_ID", nargs="?", const="",
                         help="synthesize a test line with an installed voice and verify audible output, then exit")
+    parser.add_argument("--kokoro-check", metavar="VOICE_ID", nargs="?", const="",
+                        help="synthesize a test line with the Kokoro pack and verify audible output, then exit")
     parser.add_argument("--cli-video", metavar="VIDEO", help="transcribe + render a video headlessly")
     parser.add_argument("--cli-videos", nargs="+", metavar="VIDEO",
                         help="batch: transcribe + render several videos headlessly (no review)")
@@ -99,6 +101,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.synth_check is not None:
         return _run_synth_check(args.synth_check)
+
+    if args.kokoro_check is not None:
+        return _run_kokoro_check(args.kokoro_check)
 
     if args.check:
         from avsync.hardware import detect_hardware, recommend_for
@@ -285,6 +290,56 @@ def _run_synth_check(voice_id: str) -> int:
     except Exception as exc:
         report["error"] = f"{type(exc).__name__}: {exc}"
     out = config.app_data_dir() / "synth-check.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print(json.dumps(report, indent=2))
+    return 0 if report["ok"] else 1
+
+
+def _run_kokoro_check(voice_id: str) -> int:
+    """End-to-end proof that the Kokoro pack synthesizes audible speech.
+
+    Writes kokoro-check.json next to the other reports in app-data and
+    returns 0 only if speech was produced (duration + non-silent RMS).
+    Used by the Windows CI job against the packaged exe.
+    """
+    import numpy as np
+
+    from avsync import catalog, config
+    from avsync.emotion import read_wav_pcm16
+    from avsync.engines import KokoroTts
+
+    report: dict = {"ok": False, "voice_id": voice_id}
+    try:
+        tts = KokoroTts()
+        if not tts.available():
+            raise RuntimeError(
+                "Kokoro pack is not downloaded. Install it first, e.g.: "
+                "avsync --install-component kokoro-pack"
+            )
+        candidates = [voice_id] if voice_id else [
+            v.id for v in catalog.ALL_VOICES if v.engine == "kokoro"
+        ]
+        chosen = candidates[0] if candidates else "af_heart"
+        report["voice_id"] = chosen
+        out_path = str(config.app_data_dir() / "kokoro-check.wav")
+        duration = tts.synth("Hello, this is a test of the voice.", chosen, 1.0, out_path)
+        samples, sr = read_wav_pcm16(out_path)
+        # read_wav_pcm16 returns raw int16; normalize before squaring.
+        pcm = np.asarray(samples, dtype=np.float32).reshape(-1) / 32768.0
+        rms = float(np.sqrt(np.mean(np.square(pcm)))) if len(pcm) else 0.0
+        report.update({
+            "duration_s": round(float(duration), 3),
+            "sample_rate": int(sr),
+            "rms": round(rms, 5),
+            "wav": out_path,
+        })
+        report["ok"] = bool(duration >= 0.3 and rms > 0.01)
+        if not report["ok"]:
+            report["error"] = "synthesized audio is silent or too short"
+    except Exception as exc:
+        report["error"] = f"{type(exc).__name__}: {exc}"
+    out = config.app_data_dir() / "kokoro-check.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(json.dumps(report, indent=2))

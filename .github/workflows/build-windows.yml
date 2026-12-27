@@ -240,6 +240,59 @@ jobs:
           if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
           if (-not $ok) { throw "synth check failed" }
           Write-Host "Real-voice synthesis verified."
+      - name: Install Kokoro pack via EXE
+        shell: pwsh
+        timeout-minutes: 12
+        run: |
+          # Real Kokoro model download through the app's own installer.
+          $f = Join-Path $env:LOCALAPPDATA "AVSync\install-component.json"
+          if (Test-Path $f) { Remove-Item $f -Force }
+          $p = Start-Process -FilePath "dist\AVSync\AVSync.exe" -ArgumentList @("--install-component", "kokoro-pack") -PassThru
+          $deadline = (Get-Date).AddSeconds(600)
+          while ((Get-Date) -lt $deadline -and -not (Test-Path $f) -and -not $p.HasExited) { Start-Sleep -Seconds 5 }
+          $ok = $false
+          if (Test-Path $f) {
+            $report = Get-Content $f -Raw
+            Write-Host "install-component.json: $report"
+            $ok = ($report -match '"ok":\s*true')
+            if (-not $ok) {
+              try { $errVal = ($report | ConvertFrom-Json).error } catch { $errVal = "(unparsable report)" }
+              Write-Host "::error::Kokoro pack install failed: $errVal"
+            }
+          } else {
+            Write-Host "::error::Kokoro pack install produced no report. exited=$($p.HasExited)"
+          }
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+          if (-not $ok) { throw "kokoro pack install failed" }
+          Write-Host "Kokoro pack installed via EXE."
+      - name: Synthesize Kokoro line via EXE (kokoro-onnx proof)
+        shell: pwsh
+        timeout-minutes: 8
+        run: |
+          # Real Kokoro synthesis through the bundled EXE: proves the onnx
+          # model runtime + bundled espeak-ng phonemizer actually speak.
+          $f = Join-Path $env:LOCALAPPDATA "AVSync\kokoro-check.json"
+          if (Test-Path $f) { Remove-Item $f -Force }
+          $p = Start-Process -FilePath "dist\AVSync\AVSync.exe" -ArgumentList @("--kokoro-check", "af_heart") -PassThru
+          $deadline = (Get-Date).AddSeconds(300)
+          while ((Get-Date) -lt $deadline -and -not (Test-Path $f) -and -not $p.HasExited) { Start-Sleep -Seconds 5 }
+          $ok = $false
+          if (Test-Path $f) {
+            $report = Get-Content $f -Raw
+            Write-Host "kokoro-check.json: $report"
+            $ok = ($report -match '"ok":\s*true')
+            if (-not $ok) {
+              try { $errVal = ($report | ConvertFrom-Json).error } catch { $errVal = "(unparsable report)" }
+              Write-Host "::error::Kokoro check failed: $errVal"
+              $bundle = (Get-ChildItem "dist\AVSync\_internal" -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'espeak|phonemizer|kokoro' } | Select-Object -First 15 | ForEach-Object { $_.Name }) -join ','
+              Write-Host "::error::Bundle kokoro/espeak files: $bundle"
+            }
+          } else {
+            Write-Host "::error::Kokoro check produced no kokoro-check.json. exited=$($p.HasExited)"
+          }
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+          if (-not $ok) { throw "kokoro check failed" }
+          Write-Host "Kokoro synthesis verified."
       - name: Stage real components via EXE (ffmpeg + Whisper tiny + Argos + EN voice)
         shell: pwsh
         timeout-minutes: 25
