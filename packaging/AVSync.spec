@@ -31,9 +31,20 @@ hiddenimports = [
     "avsync.hardware", "avsync.config", "avsync.presets",
 ]
 
-for pkg in ("faster_whisper", "ctranslate2", "sherpa_onnx", "onnxruntime", "sentencepiece", "sacremoses", "espeakng_loader", "phonemizer", "pywebview", "kokoro_onnx"):
+for pkg in (
+    "faster_whisper", "ctranslate2", "sherpa_onnx", "onnxruntime",
+    "sentencepiece", "sacremoses", "espeakng_loader", "phonemizer",
+    "pywebview", "kokoro_onnx", "demucs_onnx", "soundfile", "_soundfile_data", "soxr",
+    # demucs-onnx imports these lazily for model downloads/resampling;
+    # newer HF Hub versions can use the native Xet loader for large files.
+    "huggingface_hub", "hf_xet", "tqdm",
+):
     try:
         d, b, h = collect_all(pkg)
+        if pkg == "demucs_onnx":
+            # Exporting a new model is a development-only extra and pulls
+            # in torch.  The app only needs inference, not the exporter.
+            h = [name for name in h if not name.startswith("demucs_onnx.export")]
         datas += d
         binaries += b
         hiddenimports += h

@@ -1226,11 +1226,32 @@ def _write_wav_stereo(path: str, ch_first: np.ndarray, sample_rate: int) -> None
 
 
 class DemucsSeparator:
-    """Requires the optional `demucs-onnx` pip package + downloaded model."""
+    """HTDemucs separation through the optional ``demucs-onnx`` runtime.
+
+    demucs-onnx owns the model download and cache layout.  The catalog
+    installer seeds ``components/demucs`` with ``prewarm("htdemucs")``;
+    a flat ``components/demucs/htdemucs.onnx`` file is deliberately not
+    treated as installed because the library will not discover that file.
+    Returned stems are ``(channels, samples)`` float32 arrays at the
+    input WAV's native sample rate.
+    """
+
+    _REPO_CACHE = "models--StemSplitio--htdemucs-onnx"
+
+    def _cache_dir(self) -> Path:
+        return config.components_dir() / "demucs"
+
+    def _model_file(self) -> Path | None:
+        base = self._cache_dir()
+        if not base.exists():
+            return None
+        # hf_hub_download(cache_dir=base) stores models directly below
+        # <cache_dir>/models--..., not below a second hub/ directory.
+        candidates = list(base.glob(f"{self._REPO_CACHE}/snapshots/*/htdemucs.onnx"))
+        return sorted(candidates)[0] if candidates else None
 
     def available(self) -> bool:
-        base = config.components_dir() / "demucs"
-        return base.exists() and any(base.glob("*.onnx"))
+        return self._model_file() is not None
 
     def separate_to_music(self, wav_path: str, out_wav: str,
                           cancel: threading.Event | None = None) -> str:
@@ -1240,39 +1261,58 @@ class DemucsSeparator:
             raise RuntimeError(
                 "Studio music separation needs the demucs-onnx runtime, which "
                 "is not part of this build (source installs: pip install "
-                "demucs-onnx). Falling back to lightweight background ducking."
+                "demucs-onnx; Python 3.11+). Falling back to lightweight "
+                "background ducking."
             ) from exc
+        if cancel is not None and cancel.is_set():
+            raise InterruptedError("cancelled")
+        if not self.available():
+            raise RuntimeError(
+                "Demucs model pack is not downloaded. Install it first with: "
+                "avsync --install-component demucs-pack"
+            )
 
-        stems: dict = {}
-        if hasattr(demucs_onnx, "separate"):
-            result = demucs_onnx.separate(wav_path)
-            if isinstance(result, dict):
-                stems = result
-        if not stems and hasattr(demucs_onnx, "separate_stem"):
-            for name in ("drums", "bass", "other", "vocals"):
-                if cancel is not None and cancel.is_set():
-                    raise InterruptedError("cancelled")
-                stems[name] = demucs_onnx.separate_stem(wav_path, name)
-        if not stems:
+        # demucs_onnx.resamples for inference and returns at the input's
+        # native rate.  The pipeline extracts original_48k.wav, so using a
+        # hard-coded 44100 Hz here would make the background 8.8% too fast.
+        with wave.open(str(wav_path), "rb") as wf:
+            input_sr = int(wf.getframerate())
+        cache_dir = self._cache_dir()
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            stems = demucs_onnx.separate(
+                wav_path,
+                model="htdemucs",
+                stems=["drums", "bass", "other"],
+                cache_dir=cache_dir,
+            )
+        except TypeError as exc:
+            raise RuntimeError(
+                "The installed demucs-onnx version has an incompatible "
+                "separate() API; install demucs-onnx>=0.3.5 (Python 3.11+)."
+            ) from exc
+        if cancel is not None and cancel.is_set():
+            raise InterruptedError("cancelled")
+        if not isinstance(stems, dict) or not stems:
             raise RuntimeError("demucs-onnx returned no stems (API mismatch).")
 
         def _arr(key: str) -> np.ndarray | None:
-            v = stems.get(key)
-            return np.asarray(v, dtype=np.float32) if v is not None else None
+            value = stems.get(key)
+            return np.asarray(value, dtype=np.float32) if value is not None else None
 
-        if _arr("no_vocals") is not None:
-            music = _arr("no_vocals")
-            sr = 44100
-        else:
-            parts = [a for a in (_arr("drums"), _arr("bass"), _arr("other")) if a is not None]
-            if not parts:
-                raise RuntimeError("Demucs stems missing drums/bass/other.")
-            music = parts[0].copy()
-            for p in parts[1:]:
-                n = min(music.shape[-1], p.shape[-1])
-                music = music[..., :n] + p[..., :n]
-            sr = 44100
-        _write_wav_stereo(out_wav, music, sr)
+        # Keep the instrumental (everything except vocals).  Requesting
+        # these three stems also avoids materialising the vocal stem for
+        # specialist models; the single-file htdemucs model still computes
+        # all stems internally, as expected.
+        parts = [_arr(name) for name in ("drums", "bass", "other")]
+        if any(part is None for part in parts):
+            raise RuntimeError("Demucs returned no music stems (drums/bass/other).")
+        music = parts[0].copy()  # type: ignore[union-attr]
+        for part in parts[1:]:
+            assert part is not None
+            n = min(music.shape[-1], part.shape[-1])
+            music = music[..., :n] + part[..., :n]
+        _write_wav_stereo(out_wav, music, input_sr)
         return out_wav
 
 

@@ -91,8 +91,9 @@ packaging\build_windows.bat
 ```
 
 This creates a venv, installs dependencies and runs PyInstaller
-(`packaging/AVSync.spec`) → `dist\AVSync\AVSync.exe`. Zip the `dist\AVSync`
-folder to distribute. The repo's GitHub Actions workflow
+(`packaging/AVSync.spec`) → `dist\AVSync\AVSync.exe`. The core still supports
+Python 3.10; the optional Demucs runtime requires Python 3.11+ (CI uses 3.12).
+Zip the `dist\AVSync` folder to distribute. The repo's GitHub Actions workflow
 (`build-windows.yml`) does the same on `windows-latest` and uploads
 `AVSync-windows.zip` as an artifact. The app is unsigned unless you add a
 code-signing certificate (SmartScreen: *More info → Run anyway*).
@@ -152,6 +153,12 @@ a canned EN→DE project with two speakers and eight emotional lines. Press
   `batch-report.json`). A failing video is skipped and reported; the
   rest of the queue continues. The Windows CI proves it with two real
   dubs in sequence.
+* **Demucs music separation hardened** — the optional pack now uses the
+  real `demucs-onnx` `htdemucs` API and its managed Hugging Face cache;
+  installation prewarms the model instead of expecting a flat ONNX file.
+  Separation preserves the input's native sample rate (the pipeline uses
+  48 kHz), and the Windows workflow includes a real `--demucs-check`
+  packaged-exe proof after installing `demucs-pack` through the exe.
 
 ## What's new in v0.3
 
@@ -183,10 +190,11 @@ a canned EN→DE project with two speakers and eight emotional lines. Press
 
 ## Status
 
-v0.4 — complete pipeline + UI + wizard + packaging. 81 unit tests run on
-Ubuntu and Windows; the Windows CI job additionally proves the *real*
-dub path inside the packaged exe (ffmpeg + Whisper + Argos + Piper,
-see above). Models/voices still download on the user's PC at first start
-(by design — keeps the installer tiny and works offline after). See
-`docs/IMPLEMENTATION.md` for the honest list of remaining polish items
-(Kokoro/Demucs engine hardening, per-voice license review).
+v0.4 — complete pipeline + UI + wizard + packaging. 87 unit tests pass
+locally; the model-free suite runs on Ubuntu and Windows in CI. The Windows
+CI job additionally runs real-engine proofs inside the packaged exe (ffmpeg + Whisper + Argos + Piper + Kokoro
++ Demucs, see above). Models/voices still download on the user's PC at
+first start (by design — keeps the installer tiny and works offline
+after). See `docs/IMPLEMENTATION.md` for the honest list of remaining
+polish items, including the per-voice license review and later accelerator
+/ laughter-tag roadmap items.

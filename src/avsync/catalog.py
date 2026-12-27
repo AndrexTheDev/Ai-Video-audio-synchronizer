@@ -303,11 +303,8 @@ STATIC_COMPONENTS: list[Component] = [
         license="MIT",
         description="Separates vocals from music/effects so the original soundtrack survives while only the dialogue is replaced.",
         hint="Optional. Only needed for films/series with loud music. WARNING: slow on older 8 GB laptops (can take several minutes per 10 min of video). The built-in 'ducking' mode is the lightweight alternative.",
-        default_selected=False, spec_kind="files",
-        files=[
-            FileSpec("https://huggingface.co/StemSplitio/htdemucs-onnx/resolve/main/htdemucs.onnx",
-                     "components/demucs/htdemucs.onnx"),
-        ],
+        default_selected=False, spec_kind="demucs",
+        files=[],
     ),
     Component(
         id="llm-runtime", name="Context translation runtime (llama.cpp)", category="optional", size_mb=15,
@@ -464,7 +461,11 @@ def component_status(comp: Component, ctx: DownloadContext) -> dict:
             ok = _glob_any("components/kokoro/*.onnx")
             return {"installed": ok, "detail": "Downloaded" if ok else "Not downloaded yet", "path": ""}
         if cid == "demucs-pack":
-            ok = _glob_any("components/demucs/*.onnx")
+            # demucs_onnx uses huggingface_hub's cache layout, not a flat
+            # components/demucs/htdemucs.onnx file.
+            ok = _glob_any(
+                "components/demucs/models--StemSplitio--htdemucs-onnx/snapshots/*/htdemucs.onnx"
+            )
             return {"installed": ok, "detail": "Downloaded" if ok else "Not downloaded yet", "path": ""}
         if cid == "llm-runtime":
             ok = _glob_any("components/llama/**/llama-cli*")
@@ -655,6 +656,8 @@ class DownloadManager:
             return self._install_whisper(comp, ctx)
         if kind == "argos":
             return self._install_argos(comp, ctx)
+        if kind == "demucs":
+            return self._install_demucs(comp, ctx)
         if kind == "github_latest":
             return self._install_github_latest(comp, ctx)
         if kind == "files":
@@ -784,3 +787,37 @@ class DownloadManager:
             tr.ensure_packages(src, dst)
         self.progress(comp.id, 1.0, "Translator installed")
         return ""
+
+    def _install_demucs(self, comp: Component, ctx: DownloadContext) -> str:
+        """Download and precompile the single-file HTDemucs model.
+
+        demucs-onnx manages its model through huggingface_hub. Passing
+        our own cache directory keeps the ~320 MB model inside AVSync's
+        app-data and makes delete/status use the same location.
+        """
+        _check_cancel(self.cancel)
+        self.progress(comp.id, 0.0, "Downloading Demucs model (~320 MB)…")
+        try:
+            import demucs_onnx
+        except Exception as exc:
+            raise DownloadError(
+                "The demucs-onnx runtime is not available in this build. "
+                "Source installs need Python 3.11+ and: pip install demucs-onnx"
+            ) from exc
+        cache_dir = config.components_dir() / "demucs"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            demucs_onnx.prewarm(["htdemucs"], cache_dir=cache_dir)
+        except Exception as exc:
+            raise DownloadError(f"Could not download the Demucs model: {exc}") from exc
+        model_found = any(cache_dir.glob(
+            "models--StemSplitio--htdemucs-onnx/snapshots/*/htdemucs.onnx"
+        ))
+        if not model_found:
+            raise DownloadError(
+                "demucs-onnx prewarm finished without caching htdemucs.onnx; "
+                "the model pack is not usable yet"
+            )
+        _check_cancel(self.cancel)
+        self.progress(comp.id, 1.0, "Demucs model installed")
+        return str(cache_dir)
