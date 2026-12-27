@@ -276,6 +276,11 @@ Bundled-vs-downloaded core items are represented honestly in the UI
   Continue-on-error per item, cancel between items, duplicate outputs
   deduped with `_2` suffixes, calibrations merged across items. CI
   proves it by dubbing two videos back to back through the exe.
+* **Legacy BPE Argos packages** supported: pairs whose `.argosmodel`
+  ships `bpe.model` instead of `sentencepiece.model` now load too —
+  Moses tokenize/normalize via sacremoses + a compact subword-nmt BPE
+  segmenter (verified byte-identical against upstream argostranslate's
+  BPETokenizer for codes v0.1 and v0.2). `_pair_installed` /
+  `installed_pairs` accept either tokenizer model.
 * Roadmap (next): laughter tags via Supertonic if maintenance resumes,
-  optional Vulkan acceleration toggle for iGPUs with ≥16 GB, BPE-based
-  Argos packages (currently SentencePiece packages only).
+  optional Vulkan acceleration toggle for iGPUs with ≥16 GB.

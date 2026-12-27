@@ -183,7 +183,7 @@ a canned EN→DE project with two speakers and eight emotional lines. Press
 
 ## Status
 
-v0.4 — complete pipeline + UI + wizard + packaging. 72 unit tests run on
+v0.4 — complete pipeline + UI + wizard + packaging. 77 unit tests run on
 Ubuntu and Windows; the Windows CI job additionally proves the *real*
 dub path inside the packaged exe (ffmpeg + Whisper + Argos + Piper,
 see above). Models/voices still download on the user's PC at first start

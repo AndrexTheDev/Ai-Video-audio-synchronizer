@@ -20,6 +20,7 @@ dependencies = [
     "faster-whisper>=1.0.3",
     "ctranslate2>=4.0",
     "sentencepiece>=0.1.99",
+    "sacremoses>=0.0.53",
     "sherpa-onnx>=1.10.0,<2.0",
     "kokoro-onnx",
     "psutil>=5.9.0",

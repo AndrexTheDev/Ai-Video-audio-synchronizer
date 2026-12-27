@@ -460,15 +460,128 @@ def _argos_code(code: str) -> str:
     return "pt_BR" if code == "pt" else code
 
 
+# ---------------------------------------------------------------------------
+# Legacy BPE tokenizer for Argos packages without SentencePiece.
+# Mirrors upstream argostranslate's BPETokenizer: sacremoses Moses
+# tokenize/normalize + subword-nmt style BPE segmentation (@@ continuation),
+# verified byte-identical against upstream on synthetic codes (v0.1 + v0.2).
+# ---------------------------------------------------------------------------
+
+def _bpe_parse_codes(text: str) -> tuple[dict, tuple]:
+    lines = text.splitlines()
+    version = (0, 1)
+    start = 0
+    if lines and lines[0].startswith("#version:"):
+        try:
+            version = tuple(int(x) for x in lines[0].split()[-1].split("."))
+        except ValueError:
+            version = (0, 1)
+        start = 1
+    rank: dict[tuple[str, str], int] = {}
+    for line in lines[start:]:
+        parts = line.strip().split(" ")
+        if len(parts) == 2 and parts[0] and parts[1]:
+            rank.setdefault((parts[0], parts[1]), len(rank))  # first wins
+    return rank, version
+
+
+def _bpe_segment_word(word: str, rank: dict, version: tuple) -> list[str]:
+    if not word:
+        return []
+    if version == (0, 2):
+        symbols = tuple(word[:-1]) + (word[-1] + "</w>",)
+    else:  # (0, 1)
+        symbols = tuple(word) + ("</w>",)
+    while len(symbols) > 1:
+        pairs = {(symbols[i], symbols[i + 1]) for i in range(len(symbols) - 1)}
+        bigram = min(pairs, key=lambda p: rank.get(p, float("inf")))
+        if bigram not in rank:
+            break
+        new: list[str] = []
+        i = 0
+        while i < len(symbols):
+            if i < len(symbols) - 1 and symbols[i] == bigram[0] and symbols[i + 1] == bigram[1]:
+                new.append(bigram[0] + bigram[1])
+                i += 2
+            else:
+                new.append(symbols[i])
+                i += 1
+        symbols = tuple(new)
+    if symbols and symbols[-1] == "</w>":
+        symbols = symbols[:-1]
+    elif symbols and symbols[-1].endswith("</w>"):
+        symbols = symbols[:-1] + (symbols[-1][:-4],)
+    return list(symbols) if symbols else [word]
+
+
+def _moses_lang(code: str) -> str:
+    """sacremoses wants plain ISO codes; Argos uses e.g. pt_BR."""
+    return code.replace("_", "-") if code else "en"
+
+
+class _BpeTokenizer:
+    """Moses + BPE encode/decode for one Argos BPE package (lazy sacremoses)."""
+
+    def __init__(self, bpe_path: Path, from_code: str, to_code: str):
+        self.bpe_path = Path(bpe_path)
+        self.from_code = from_code
+        self.to_code = to_code
+        self._load = None  # (tokenizer, normalizer, detokenizer, rank, version)
+
+    def _lazy(self):
+        if self._load is None:
+            from sacremoses.normalize import MosesPunctNormalizer
+            from sacremoses.tokenize import MosesDetokenizer, MosesTokenizer
+
+            def _safe(cls, code):
+                for cand in (_moses_lang(code), code.split("_")[0].split("-")[0]):
+                    try:
+                        return cls(cand)
+                    except Exception:
+                        continue
+                return cls("en")
+
+            rank, version = _bpe_parse_codes(
+                self.bpe_path.read_text(encoding="utf-8", errors="replace")
+            )
+            self._load = (
+                _safe(MosesTokenizer, self.from_code),
+                _safe(MosesPunctNormalizer, self.from_code),
+                _safe(MosesDetokenizer, self.to_code),
+                rank,
+                version,
+            )
+        return self._load
+
+    def encode(self, sentence: str) -> list[str]:
+        tokenizer, normalizer, _, rank, version = self._lazy()
+        tokenized = " ".join(tokenizer.tokenize(normalizer.normalize(sentence)))
+        out: list[str] = []
+        for word in tokenized.strip("\r\n ").split(" "):
+            if not word:
+                continue
+            pieces = _bpe_segment_word(word, rank, version)
+            for piece in pieces[:-1]:
+                out.append(piece + "@@")
+            if pieces:
+                out.append(pieces[-1])
+        return out
+
+    def decode(self, tokens: list[str]) -> str:
+        _, _, detokenizer, _, _ = self._lazy()
+        return detokenizer.detokenize(" ".join(tokens).replace("@@ ", "").split(" "))
+
+
 class ArgosTranslator:
     """Offline Argos Translate (OPUS-MT int8 models, English pivoting).
 
     Runs Argos .argosmodel packages directly on CTranslate2 instead of the
     argostranslate library: recent argostranslate releases drag in torch
     (via stanza/spacy), which we deliberately keep out of the bundle.
-    The package format is a zip holding metadata.json, sentencepiece.model
-    and a CTranslate2 model directory; sentence splitting uses a light
-    regex instead of stanza SBD. Models live under app-data/argos/<src>__<dst>.
+    The package format is a zip holding metadata.json, a tokenizer model
+    (sentencepiece.model, or legacy bpe.model handled by _BpeTokenizer) and
+    a CTranslate2 model directory; sentence splitting uses a light regex
+    instead of stanza SBD. Models live under app-data/argos/<src>__<dst>.
     """
 
     _INDEX_URL = (
@@ -486,9 +599,13 @@ class ArgosTranslator:
     def _pair_dir(self, src: str, dst: str) -> Path:
         return self._argos_dir() / f"{src}__{dst}"
 
+    @staticmethod
+    def _has_tokenizer(d: Path) -> bool:
+        return (d / "sentencepiece.model").exists() or (d / "bpe.model").exists()
+
     def _pair_installed(self, src: str, dst: str) -> bool:
         d = self._pair_dir(src, dst)
-        return (d / "sentencepiece.model").exists() and (
+        return self._has_tokenizer(d) and (
             (d / "model").is_dir() or (d / "model.bin").exists()
         )
 
@@ -499,7 +616,7 @@ class ArgosTranslator:
         if not base.is_dir():
             return pairs
         for child in base.iterdir():
-            if child.is_dir() and "__" in child.name and (child / "sentencepiece.model").exists():
+            if child.is_dir() and "__" in child.name and self._has_tokenizer(child):
                 a, b = child.name.split("__", 1)
                 pairs.add((a, b))
         return pairs
@@ -608,33 +725,57 @@ class ArgosTranslator:
         return [p for p in parts if p.strip()]
 
     def _load_pair(self, src: str, dst: str):
+        """Return (encode, decode, ct2) for an installed pair.
+
+        encode(str) -> token pieces; decode(pieces) -> str. SentencePiece
+        packages are preferred; legacy BPE packages (bpe.model) use the
+        Moses+BPE tokenizer above, mirroring upstream argostranslate.
+        """
         key = (src, dst)
         if key not in self._cache:
             import ctranslate2
-            import sentencepiece as spm
 
             pair_dir = self._pair_dir(src, dst)
             model_dir = pair_dir / "model"
             if not model_dir.is_dir():
                 model_dir = pair_dir
-            sp = spm.SentencePieceProcessor()
-            sp.load(str(pair_dir / "sentencepiece.model"))
+            if (pair_dir / "sentencepiece.model").exists():
+                import sentencepiece as spm
+
+                sp = spm.SentencePieceProcessor()
+                sp.load(str(pair_dir / "sentencepiece.model"))
+                # CTranslate2 wants token *pieces* (strings), not ids:
+                # sp.encode() returns ints and pybind rejects them.
+                encode = sp.encode_as_pieces
+                decode = lambda toks: "".join(toks).replace("▁", " ")  # noqa: E731
+            elif (pair_dir / "bpe.model").exists():
+                from_code, to_code = src, dst
+                meta_path = pair_dir / "metadata.json"
+                if meta_path.exists():
+                    try:
+                        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                        from_code = meta.get("from_code") or from_code
+                        to_code = meta.get("to_code") or to_code
+                    except Exception:
+                        pass
+                tok = _BpeTokenizer(pair_dir / "bpe.model", from_code, to_code)
+                encode, decode = tok.encode, tok.decode
+            else:
+                raise RuntimeError(f"Argos package {src}__{dst} has no tokenizer "
+                                   "(expected sentencepiece.model or bpe.model)")
             ct2 = ctranslate2.Translator(str(model_dir), device="cpu")
-            self._cache[key] = (sp, ct2)
+            self._cache[key] = (encode, decode, ct2)
         return self._cache[key]
 
     def _translate_pair(self, src: str, dst: str, texts: list[str]) -> list[str]:
-        sp, ct2 = self._load_pair(src, dst)
+        encode, decode, ct2 = self._load_pair(src, dst)
         flat: list[tuple[int, str]] = []
         for i, text in enumerate(texts):
             for sent in self._split_sentences(text):
                 flat.append((i, sent))
         if not flat:
             return list(texts)
-        # CTranslate2 wants token *pieces* (strings), not SentencePiece ids:
-        # sp.encode() returns ints and pybind rejects them. Mirror upstream
-        # argostranslate: encode_as_pieces in, join + detokenize "▁" out.
-        tokenized = [sp.encode_as_pieces(s) for _, s in flat]
+        tokenized = [encode(s) for _, s in flat]
         results = ct2.translate_batch(
             tokenized,
             beam_size=4,
@@ -645,7 +786,7 @@ class ArgosTranslator:
         out_map: dict[int, list[str]] = {}
         for (idx, _), res in zip(flat, results):
             toks = res.hypotheses[0] if getattr(res, "hypotheses", None) else []
-            out_map.setdefault(idx, []).append("".join(toks).replace("▁", " "))
+            out_map.setdefault(idx, []).append(decode(toks))
         out: list[str] = []
         for i, text in enumerate(texts):
             joined = " ".join(out_map.get(i, [])).strip()
