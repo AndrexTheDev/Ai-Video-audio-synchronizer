@@ -32,7 +32,7 @@ jobs:
         timeout-minutes: 35
         run: |
           $report = Join-Path $env:RUNNER_TEMP "voice-license-audit.json"
-          python scripts\audit_voice_licenses.py --compact --output $report
+          python scripts\audit_voice_licenses.py --compact --output $report --asset vits-piper-en_US-ljspeech-medium.tar.bz2 --asset vits-piper-en_US-kristin-medium.tar.bz2 --asset vits-piper-en_US-norman-medium.tar.bz2 --asset vits-piper-en_US-joe-medium.tar.bz2 --asset vits-piper-es_ES-davefx-medium.tar.bz2 --asset vits-piper-es_ES-carlfm-x_low.tar.bz2 --asset vits-piper-fr_FR-siwis-medium.tar.bz2 --asset vits-piper-pt_BR-cadu-medium.tar.bz2 --asset vits-piper-nl_NL-pim-medium.tar.bz2 --asset vits-piper-ru_RU-denis-medium.tar.bz2 --asset vits-piper-zh_CN-chaowen-medium.tar.bz2
           if ($LASTEXITCODE -ne 0) { throw "Piper model-card audit failed" }
           # Keep the complete evidence in check-run annotations. Base64 avoids
           # workflow-command escaping and the cards contain no user data.

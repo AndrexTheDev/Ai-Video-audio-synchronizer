@@ -20,6 +20,7 @@ import tarfile
 import tempfile
 import urllib.request
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -93,12 +94,20 @@ def main(argv: list[str] | None = None) -> int:
         help="audit only this voice id (repeatable)",
     )
     parser.add_argument(
+        "--asset", action="append", default=[], metavar="ARCHIVE_NAME",
+        help="audit an arbitrary sherpa-onnx tts-models archive (repeatable)",
+    )
+    parser.add_argument(
         "--compact", action="store_true",
         help="write only license/dataset/training fields (for CI annotations)",
     )
     args = parser.parse_args(argv)
+    if args.asset and args.only:
+        parser.error("use either --asset or --only, not both")
     voices = PIPER_VOICES
-    if args.only:
+    if args.asset:
+        voices = [SimpleNamespace(id=name, asset_name=name) for name in args.asset]
+    elif args.only:
         requested = set(args.only)
         known = {voice.id for voice in voices}
         unknown = requested - known
