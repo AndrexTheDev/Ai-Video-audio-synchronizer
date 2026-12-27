@@ -568,6 +568,12 @@ $("#exportSrtBtn").addEventListener("click", () => {
 });
 
 /* ================= models tab ================= */
+function licenseBadge(c) {
+  if (c.license_status === "restricted") return '<span class="pill">⚠ License review</span>';
+  if (c.license_status === "review_required") return '<span class="pill">⚠ Check license</span>';
+  if (c.license_status === "public_domain") return '<span class="pill ok">Card audited</span>';
+  return "";
+}
 function compRowHtml(c) {
   const pill = c.installed
     ? `<span class="pill ok">Installed</span>`
@@ -576,7 +582,7 @@ function compRowHtml(c) {
   const showDelete = c.installed && !c.locked && c.size_mb > 0;
   return `<div class="comp-row" data-comp="${esc(c.id)}">
     <div class="grow">
-      <h4>${esc(c.name)} <span class="pill">${fmtSize(displaySize(c))}</span></h4>
+      <h4>${esc(c.name)} <span class="pill">${fmtSize(displaySize(c))}</span> ${licenseBadge(c)}</h4>
       <p>${esc(c.description)}</p>
       ${c.hint ? `<p class="hint">💡 ${esc(c.hint)}</p>` : ""}
       <div class="meta">${esc(c.license)}${c.status_detail ? " · " + esc(c.status_detail) : ""}</div>
@@ -685,7 +691,7 @@ function wizCheckHtml(c) {
   return `<label class="wiz-check-row ${locked ? "locked" : ""}">
     <input type="checkbox" data-comp="${esc(c.id)}" ${checked ? "checked" : ""} ${locked ? "disabled" : ""}>
     <div>
-      <h4>${esc(c.name)} ${locked ? "🔒" : ""}</h4>
+      <h4>${esc(c.name)} ${locked ? "🔒" : ""} ${licenseBadge(c)}</h4>
       <p>${esc(c.description)}</p>
       ${c.hint ? `<p class="hint">💡 ${esc(c.hint)}</p>` : ""}
       <div class="muted small">${esc(c.license)}</div>

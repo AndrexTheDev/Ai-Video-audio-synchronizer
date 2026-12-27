@@ -74,6 +74,7 @@ class Voice:
     asset_name: str = ""         # sherpa-onnx tar.bz2 (piper only)
     default_selected: bool = False
     license_note: str = "Piper voice — see bundled MODEL_CARD; check before commercial redistribution of the voice itself."
+    license_status: str = ""       # restricted | review_required | public_domain
 
     @property
     def component_id(self) -> str:
@@ -82,32 +83,58 @@ class Voice:
 
 PIPER_VOICES = [
     Voice("de_DE-thorsten-medium", "Thorsten (male)", "de", "male", size_mb=65,
-          asset_name="vits-piper-de_DE-thorsten-medium.tar.bz2", default_selected=True),
+          asset_name="vits-piper-de_DE-thorsten-medium.tar.bz2", default_selected=True,
+          license_status="restricted",
+          license_note="Dataset CC0; shipped archive was finetuned from Lessac (research-only). Not cleared for commercial use; see bundled MODEL_CARD."),
     Voice("de_DE-kerstin-low", "Kerstin (female)", "de", "female", size_mb=62,
-          asset_name="vits-piper-de_DE-kerstin-low.tar.bz2", default_selected=True),
+          asset_name="vits-piper-de_DE-kerstin-low.tar.bz2", default_selected=True,
+          license_status="restricted",
+          license_note="Dataset CC0; shipped archive was finetuned from Ryan (non-commercial). Not cleared for commercial use; see bundled MODEL_CARD."),
     Voice("de_DE-thorsten_emotional-medium", "Thorsten Emotional (male, expressive)", "de", "male", size_mb=65,
-          asset_name="vits-piper-de_DE-thorsten_emotional-medium.tar.bz2",
-          license_note="Piper expressive voice trained on emotional speech — see bundled MODEL_CARD."),
+          asset_name="vits-piper-de_DE-thorsten_emotional-medium.tar.bz2", license_status="restricted",
+          license_note="Dataset CC0; shipped archive was finetuned from Thorsten, whose shipped archive was finetuned from Lessac. Not cleared for commercial use; see bundled MODEL_CARD."),
     Voice("en_US-lessac-medium", "Lessac (male)", "en", "male", size_mb=63,
-          asset_name="vits-piper-en_US-lessac-medium.tar.bz2", default_selected=True),
+          asset_name="vits-piper-en_US-lessac-medium.tar.bz2", default_selected=True, license_status="restricted",
+          license_note="Lessac Blizzard 2013 terms: research/exploration only; commercial use not cleared. See bundled MODEL_CARD."),
     Voice("en_US-amy-medium", "Amy (female)", "en", "female", size_mb=63,
-          asset_name="vits-piper-en_US-amy-medium.tar.bz2", default_selected=True),
+          asset_name="vits-piper-en_US-amy-medium.tar.bz2", default_selected=True, license_status="restricted",
+          license_note="Dataset license See URL; shipped archive was finetuned from Lessac. Not cleared for commercial use; see bundled MODEL_CARD."),
+    Voice("en_US-ljspeech-medium", "LJ Speech (female)", "en", "female", size_mb=63,
+          asset_name="vits-piper-en_US-ljspeech-medium.tar.bz2", license_status="public_domain",
+          license_note="Public-domain dataset; shipped archive says trained from scratch. See bundled MODEL_CARD; not legal advice."),
+    Voice("en_US-kristin-medium", "Kristin (female)", "en", "female", size_mb=63,
+          asset_name="vits-piper-en_US-kristin-medium.tar.bz2", license_status="public_domain",
+          license_note="Public-domain LibriVox dataset; shipped archive says trained from scratch. See bundled MODEL_CARD; not legal advice."),
+    Voice("en_US-norman-medium", "Norman (male)", "en", "male", size_mb=63,
+          asset_name="vits-piper-en_US-norman-medium.tar.bz2", license_status="public_domain",
+          license_note="Public-domain LibriVox dataset; shipped archive says trained from scratch. See bundled MODEL_CARD; not legal advice."),
     Voice("es_ES-sharvard-medium", "Sharvard (male)", "es", "male", size_mb=63,
-          asset_name="vits-piper-es_ES-sharvard-medium.tar.bz2", default_selected=True),
+          asset_name="vits-piper-es_ES-sharvard-medium.tar.bz2", default_selected=True, license_status="restricted",
+          license_note="Dataset CC BY 3.0; shipped archive was finetuned from Lessac. Attribution and Lessac restrictions apply; not cleared for commercial use; see bundled MODEL_CARD."),
+    Voice("es_ES-carlfm-x_low", "CarlFM (male, low quality)", "es", "male", size_mb=28,
+          asset_name="vits-piper-es_ES-carlfm-x_low.tar.bz2", license_status="public_domain",
+          license_note="Public-domain dataset; shipped archive says trained from scratch. See bundled MODEL_CARD; not legal advice."),
     Voice("fr_FR-tom-medium", "Tom (male)", "fr", "male", size_mb=63,
-          asset_name="vits-piper-fr_FR-tom-medium.tar.bz2", default_selected=True),
+          asset_name="vits-piper-fr_FR-tom-medium.tar.bz2", default_selected=True, license_status="restricted",
+          license_note="Dataset AGPLv3; training section says See URL. Not cleared for commercial redistribution; see bundled MODEL_CARD."),
     Voice("it_IT-paola-medium", "Paola (female)", "it", "female", size_mb=63,
-          asset_name="vits-piper-it_IT-paola-medium.tar.bz2", default_selected=True),
+          asset_name="vits-piper-it_IT-paola-medium.tar.bz2", default_selected=True, license_status="restricted",
+          license_note="Dataset license See URL; shipped archive was finetuned from Lessac. Not cleared for commercial use; see bundled MODEL_CARD."),
     Voice("it_IT-riccardo-x_low", "Riccardo (male, telephone quality)", "it", "male", size_mb=28,
-          asset_name="vits-piper-it_IT-riccardo-x_low.tar.bz2"),
+          asset_name="vits-piper-it_IT-riccardo-x_low.tar.bz2", license_status="review_required",
+          license_note="M-AILABS dataset; card says See URL; trained from scratch. Custom terms require review before commercial redistribution; see bundled MODEL_CARD."),
     Voice("pt_BR-jeff-medium", "Jeff (male)", "pt", "male", size_mb=63,
-          asset_name="vits-piper-pt_BR-jeff-medium.tar.bz2", default_selected=True),
+          asset_name="vits-piper-pt_BR-jeff-medium.tar.bz2", default_selected=True, license_status="restricted",
+          license_note="Dataset CC0; shipped archive was finetuned from Lessac. Not cleared for commercial use; see bundled MODEL_CARD."),
     Voice("nl_NL-ronnie-medium", "Ronnie (male)", "nl", "male", size_mb=63,
-          asset_name="vits-piper-nl_NL-ronnie-medium.tar.bz2", default_selected=True),
+          asset_name="vits-piper-nl_NL-ronnie-medium.tar.bz2", default_selected=True, license_status="restricted",
+          license_note="Dataset CC0; shipped archive was finetuned from Lessac. Not cleared for commercial use; see bundled MODEL_CARD."),
     Voice("ru_RU-irina-medium", "Irina (female)", "ru", "female", size_mb=63,
-          asset_name="vits-piper-ru_RU-irina-medium.tar.bz2", default_selected=True),
+          asset_name="vits-piper-ru_RU-irina-medium.tar.bz2", default_selected=True, license_status="restricted",
+          license_note="Dataset license Unknown; shipped archive was finetuned from Lessac. Not cleared for commercial use; see bundled MODEL_CARD."),
     Voice("zh_CN-huayan-medium", "Huayan (female)", "zh", "female", size_mb=80,
-          asset_name="vits-piper-zh_CN-huayan-medium.tar.bz2", default_selected=True),
+          asset_name="vits-piper-zh_CN-huayan-medium.tar.bz2", default_selected=True, license_status="restricted",
+          license_note="Dataset license Unknown; shipped archive was finetuned from Lessac. Not cleared for commercial use; see bundled MODEL_CARD."),
 ]
 
 KOKORO_VOICES = [
@@ -175,6 +202,7 @@ class Component:
     whisper_size: str = ""              # for asr-model (resolved per profile)
     argos_pairs: list = field(default_factory=list)  # [(src,dst),...]
     pip_package: str = ""               # for spec_kind == "pip_install"
+    license_status: str = ""            # optional voice-card review state
 
     def to_dict(self, status: dict | None = None, ctx: "DownloadContext | None" = None) -> dict:
         size = self.size_mb
@@ -186,6 +214,7 @@ class Component:
             "category": self.category,
             "size_mb": size,
             "license": self.license,
+            "license_status": self.license_status,
             "description": self.description,
             "hint": self.hint,
             "locked": self.locked,
@@ -344,6 +373,7 @@ def _voice_component(voice: Voice) -> Component:
         category="language",
         size_mb=voice.size_mb,
         license=voice.license_note,
+        license_status=voice.license_status,
         description=f"Offline Piper voice for {LANG_NAMES.get(voice.lang, voice.lang)} ({voice.gender}). Matched automatically to speakers by pitch.",
         hint="Download once; switch voices anytime in the Review screen.",
         default_selected=voice.default_selected,

@@ -29,7 +29,9 @@ EN_SENTENCES = [
     "The original speaker is talking in English.",
     "Now the voice will be translated into German.",
 ]
-EN_VOICES = ["en_US-amy-medium", "en_US-lessac-medium"]
+# Use archives whose shipped MODEL_CARD says public domain + trained from
+# scratch; the older Amy/Lessac defaults have restrictive training chains.
+EN_VOICES = ["en_US-ljspeech-medium", "en_US-norman-medium"]
 
 
 def _tone_burst_track(wav: Path) -> float:

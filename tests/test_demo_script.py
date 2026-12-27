@@ -13,7 +13,7 @@ class _FakePiper:
         self.threads = threads
 
     def available(self, voice_id):
-        return voice_id == "en_US-amy-medium"
+        return voice_id == "en_US-ljspeech-medium"
 
     def synth(self, text, voice_id, speed, out_path):
         sample_rate = 16000

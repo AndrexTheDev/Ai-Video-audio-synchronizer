@@ -154,7 +154,7 @@ jobs:
           # (unreliable for console=False exes; downloads can be slow).
           $reportFile = Join-Path $env:LOCALAPPDATA "AVSync\install-voice.json"
           if (Test-Path $reportFile) { Remove-Item $reportFile -Force }
-          $p = Start-Process -FilePath "dist\AVSync\AVSync.exe" -ArgumentList @("--install-voice", "de_DE-thorsten-medium") -PassThru
+          $p = Start-Process -FilePath "dist\AVSync\AVSync.exe" -ArgumentList @("--install-voice", "en_US-norman-medium") -PassThru
           $deadline = (Get-Date).AddSeconds(420)
           while ((Get-Date) -lt $deadline -and -not (Test-Path $reportFile) -and -not $p.HasExited) {
             Start-Sleep -Seconds 5
@@ -177,7 +177,7 @@ jobs:
             } catch {}
             $realtimeOn = $true
             try { $realtimeOn = -not (Get-MpPreference).DisableRealtimeMonitoring } catch {}
-            $pkg = Join-Path $env:LOCALAPPDATA "AVSync\voices\_pkg\de_DE-thorsten-medium.tar.bz2"
+            $pkg = Join-Path $env:LOCALAPPDATA "AVSync\voices\_pkg\en_US-norman-medium.tar.bz2"
             $pkgSize = if (Test-Path $pkg) { (Get-Item $pkg).Length } else { -1 }
             if ($runtimeOk -and $realtimeOn) {
               Write-Host "::warning::EXE reached the Python runtime but produced no install report in time; Defender realtime scanning is still enabled on this runner (first-scan stall). pkgBytes=$pkgSize. Voice install NOT proven here."
@@ -198,7 +198,7 @@ jobs:
           # native runtime (DLLs collected by PyInstaller) actually speaks.
           $f = Join-Path $env:LOCALAPPDATA "AVSync\synth-check.json"
           if (Test-Path $f) { Remove-Item $f -Force }
-          $p = Start-Process -FilePath "dist\AVSync\AVSync.exe" -ArgumentList @("--synth-check", "de_DE-thorsten-medium") -PassThru
+          $p = Start-Process -FilePath "dist\AVSync\AVSync.exe" -ArgumentList @("--synth-check", "en_US-norman-medium") -PassThru
           $deadline = (Get-Date).AddSeconds(300)
           while ((Get-Date) -lt $deadline -and -not (Test-Path $f) -and -not $p.HasExited) {
             Start-Sleep -Seconds 5
@@ -211,7 +211,7 @@ jobs:
             if (-not $ok) {
               try { $errVal = ($report | ConvertFrom-Json).error } catch { $errVal = "(unparsable report)" }
               Write-Host "::error::Synth check failed: $errVal"
-              $vdir = Join-Path $env:LOCALAPPDATA "AVSync\voices\de_DE-thorsten-medium"
+              $vdir = Join-Path $env:LOCALAPPDATA "AVSync\voices\en_US-norman-medium"
               $vinv = (Get-ChildItem $vdir -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name) ($($_.Length))" }) -join ','
               Write-Host "::error::Voice pack inventory: $vinv"
               $dlls = (Get-ChildItem "dist\AVSync\_internal" -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'sherpa|onnxruntime' } | Select-Object -First 12 | ForEach-Object { $_.Name }) -join ','
@@ -389,7 +389,7 @@ jobs:
           Install-ViaExe "ffmpeg" @("--install-component", "ffmpeg") "install-component.json"
           Install-ViaExe "whisper-base" @("--install-component", "asr-model", "--profile", "light") "install-component.json"
           Install-ViaExe "argos-en-de" @("--install-component", "argos-en-de") "install-component.json"
-          Install-ViaExe "en-voice-amy" @("--install-voice", "en_US-amy-medium") "install-voice.json"
+          Install-ViaExe "en-voice-ljspeech" @("--install-voice", "en_US-ljspeech-medium") "install-voice.json"
       - name: Generate spoken demo video
         shell: pwsh
         timeout-minutes: 8
