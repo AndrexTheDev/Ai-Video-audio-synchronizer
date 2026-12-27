@@ -170,7 +170,7 @@ Bundled-vs-downloaded core items are represented honestly in the UI
 
 ## 9. Testing
 
-`python -m pytest -q` — 87 tests, no model downloads:
+`python -m pytest -q` — 88 tests, no model downloads:
 
 * emotion: synthetic loud/fast (→happy/angry, arousal>0.72), quiet/slow
   monotone (→sad), at-reference (→neutral), short high question
@@ -301,7 +301,9 @@ Bundled-vs-downloaded core items are represented honestly in the UI
   proof report; Windows CI installs the real ~320 MB pack and separates a
   48 kHz test mix through the packaged exe. The spec collects the inference
   runtime, `soundfile`/`_soundfile_data`, `soxr` and HF download dependencies,
-  while excluding the torch-based model exporter. demucs-onnx 0.3.x is
+  while excluding the torch-based model exporter. The noconsole entry point
+  also supplies writable null stdout/stderr fallbacks, preventing tqdm/HF
+  progress bars from crashing on `None` streams. demucs-onnx 0.3.x is
   declared for Python 3.11+; Python 3.10 core installs keep a clear fallback.
 * **Legacy BPE Argos packages** supported: pairs whose `.argosmodel`
   ships `bpe.model` instead of `sentencepiece.model` now load too —

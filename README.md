@@ -190,7 +190,7 @@ a canned EN→DE project with two speakers and eight emotional lines. Press
 
 ## Status
 
-v0.4 — complete pipeline + UI + wizard + packaging. 87 unit tests pass
+v0.4 — complete pipeline + UI + wizard + packaging. 88 unit tests pass
 locally; the model-free suite runs on Ubuntu and Windows in CI. The Windows
 CI job additionally runs real-engine proofs inside the packaged exe (ffmpeg + Whisper + Argos + Piper + Kokoro
 + Demucs, see above). Models/voices still download on the user's PC at

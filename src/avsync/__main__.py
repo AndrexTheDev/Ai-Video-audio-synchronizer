@@ -20,7 +20,23 @@ import sys
 from pathlib import Path
 
 
+def _ensure_frozen_console_streams() -> None:
+    """Give PyInstaller's --noconsole build writable null streams.
+
+    In a Windows GUI-subsystem exe Python may set stdout/stderr to None.
+    Third-party progress bars (notably tqdm during HF downloads) then fail
+    with ``NoneType.write`` even though the actual download is healthy.
+    Source/dev runs keep their normal console streams untouched.
+    """
+    if not getattr(sys, "frozen", False):
+        return
+    for name in ("stdout", "stderr"):
+        if getattr(sys, name, None) is None:
+            setattr(sys, name, open(os.devnull, "w"))
+
+
 def main(argv: list[str] | None = None) -> int:
+    _ensure_frozen_console_streams()
     if os.environ.get("AVSYNC_TRACE"):
         # Diagnostic aid (support/CI): periodically dump all thread stacks
         # to stderr so a hung start shows exactly where it is stuck.

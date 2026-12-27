@@ -146,3 +146,18 @@ def test_install_component_known_ids_include_core(home):
     ctx = catalog.DownloadContext(target_lang="de", profile="light")
     ids = {c.id for c in catalog.all_components(ctx)}
     assert {"ffmpeg", "asr-model", "voice-de_DE-thorsten-medium"} <= ids
+
+
+def test_frozen_noconsole_streams_are_writable(monkeypatch):
+    """tqdm/HF downloads must not crash when a GUI exe has no console."""
+    import sys
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    cli._ensure_frozen_console_streams()
+    assert sys.stdout is not None and sys.stderr is not None
+    sys.stdout.write("null stdout")
+    sys.stderr.write("null stderr")
+    sys.stdout.flush()
+    sys.stderr.flush()
