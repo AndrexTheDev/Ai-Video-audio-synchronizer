@@ -66,7 +66,7 @@ Excluded on purpose (license): NLLB-200, F5-TTS weights, XTTS-v2, Spark-TTS — 
 
 Piper voice cards are reviewed individually, including their training chain; restricted or unclear entries are badged in the Models tab. See [the voice license review](docs/VOICE_LICENSES.md) before commercial use or redistribution.
 
-Optional **DirectML for Kokoro** is off by default. Enable it in Create/Settings only on a detected Windows iGPU with at least 16 GB RAM; AVSync falls back to CPU if the provider or inference fails. Whisper, Piper, SenseVoice and Demucs remain on CPU. Source installs can use `pip install -e ".[directml]"` on Windows; packaged Windows builds include the runtime.
+Optional **DirectML for Kokoro** is off by default. Enable it in Create/Settings only on a detected Windows iGPU with at least 16 GB RAM; AVSync falls back to CPU if the provider or inference fails. Whisper, Piper, SenseVoice and Demucs remain on CPU. Source installs with Python 3.11+ can use `pip install -e ".[directml]"` on Windows; packaged Windows builds include the runtime. Python 3.10 keeps the plain CPU runtime because the compatible DirectML 1.24 wheels require Python 3.11+.
 
 ## Run from source (Windows / Linux / macOS)
 
@@ -96,7 +96,7 @@ packaging\build_windows.bat
 
 This creates a venv, installs dependencies and runs PyInstaller
 (`packaging/AVSync.spec`) → `dist\AVSync\AVSync.exe`. The core still supports
-Python 3.10; the optional Demucs runtime requires Python 3.11+ (CI uses 3.12).
+Python 3.10; the optional Demucs and DirectML runtimes require Python 3.11+ (CI uses 3.12).
 Zip the `dist\AVSync` folder to distribute. The repo's GitHub Actions workflow
 (`build-windows.yml`) does the same on `windows-latest` and uploads
 `AVSync-windows.zip` as an artifact. The app is unsigned unless you add a
@@ -194,7 +194,7 @@ a canned EN→DE project with two speakers and eight emotional lines. Press
 
 ## Status
 
-v0.4 — complete pipeline + UI + wizard + packaging. 105 unit tests pass
+v0.4 — complete pipeline + UI + wizard + packaging. 106 unit tests pass
 locally; the model-free suite runs on Ubuntu and Windows in CI. The Windows
 CI job additionally runs real-engine proofs inside the packaged exe (ffmpeg + Whisper + Argos + Piper + Kokoro
 + Demucs, see above). Models/voices still download on the user's PC at

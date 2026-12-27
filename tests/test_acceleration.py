@@ -99,6 +99,19 @@ def test_missing_directml_provider_uses_cpu(monkeypatch):
     assert "CPU" in status["message"]
 
 
+def test_directml_python_310_uses_cpu(monkeypatch):
+    _windows(monkeypatch)
+    monkeypatch.setattr(accel.sys, "version_info", (3, 10))
+    hardware = HardwareInfo(ram_total_mb=16384, gpu_is_integrated=True)
+    status = accel.directml_status(
+        hardware, "directml", available_providers=[accel.DIRECTML_PROVIDER],
+    )
+    assert status["active"] is False
+    assert status["eligible"] is False
+    assert status["providers"] == [accel.CPU_PROVIDER]
+    assert "Python 3.11" in status["message"]
+
+
 def test_cpu_decision_does_not_probe_hardware(monkeypatch):
     def fail_if_called():
         raise AssertionError("CPU mode must not detect a GPU")

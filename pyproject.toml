@@ -32,9 +32,12 @@ dependencies = [
 [project.optional-dependencies]
 # Desktop GUI (Edge WebView2 window on Windows — no bundled Chromium).
 gui = ["pywebview>=4.4"]
-# Optional Kokoro acceleration on Windows.  The 1.23 line still supports
-# Python 3.10; newer 1.24 releases require Python 3.11+.
-directml = ["onnxruntime-directml==1.23.0; sys_platform == 'win32'"]
+# Optional Kokoro acceleration on Windows.  DirectML 1.24 added the int8
+# ConvInteger CPU kernels required by the shipped Kokoro graph; its wheels
+# start at Python 3.11.  Python 3.10 keeps the plain CPU runtime instead.
+directml = [
+    "onnxruntime-directml==1.24.4; sys_platform == 'win32' and python_version >= '3.11'",
+]
 # Test / demo helpers. imageio-ffmpeg is a *dev/test only* convenience to get
 # an ffmpeg binary on machines without one; it is never shipped in the app.
 dev = [

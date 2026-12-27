@@ -24,7 +24,10 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt pyinstaller pytest
-          python -m pip install --force-reinstall "onnxruntime-directml==1.23.0"
+          # Both distributions share the onnxruntime import path. Remove the
+          # plain build first so its native DLLs cannot win the overwrite.
+          python -m pip uninstall -y onnxruntime onnxruntime-gpu onnxruntime-directml
+          python -m pip install "onnxruntime-directml==1.24.4"
           python -c "import onnxruntime as ort; assert 'DmlExecutionProvider' in ort.get_available_providers(), 'DirectML provider missing'"
       - name: Run tests (fake engines, no model downloads)
         run: python -m pytest -q

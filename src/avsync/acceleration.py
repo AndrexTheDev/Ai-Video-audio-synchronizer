@@ -15,6 +15,10 @@ from typing import Iterable
 CPU_PROVIDER = "CPUExecutionProvider"
 DIRECTML_PROVIDER = "DmlExecutionProvider"
 MIN_DIRECTML_RAM_MB = 16 * 1024
+# DirectML 1.24 added the int8 ConvInteger CPU kernels needed by Kokoro.
+# Its Python wheels start at CPython 3.11; older Python keeps the plain CPU
+# runtime rather than replacing it with an incompatible accelerator build.
+MIN_DIRECTML_PYTHON = (3, 11)
 
 
 def normalize_acceleration(value) -> str:
@@ -57,12 +61,17 @@ def directml_status(hardware, requested: str = "cpu",
     provider_available = bool(providers and DIRECTML_PROVIDER in providers)
 
     windows = sys.platform.startswith("win")
+    python_supported = sys.version_info >= MIN_DIRECTML_PYTHON
     ram_mb = int(getattr(hardware, "ram_total_mb", 0) or 0)
     integrated = bool(getattr(hardware, "gpu_is_integrated", False))
-    eligible = windows and ram_mb >= MIN_DIRECTML_RAM_MB and integrated
+    eligible = (
+        windows and python_supported and ram_mb >= MIN_DIRECTML_RAM_MB and integrated
+    )
 
     if not windows:
         hardware_reason = "DirectML is available only on Windows."
+    elif not python_supported:
+        hardware_reason = "DirectML for Kokoro requires Python 3.11+; using CPU."
     elif ram_mb < MIN_DIRECTML_RAM_MB:
         hardware_reason = "DirectML for Kokoro needs at least 16 GB RAM."
     elif not integrated:

@@ -173,7 +173,7 @@ Bundled-vs-downloaded core items are represented honestly in the UI
 
 ## 9. Testing
 
-`python -m pytest -q` — 105 tests, no model downloads:
+`python -m pytest -q` — 106 tests, no model downloads:
 
 * emotion: synthetic loud/fast (→happy/angry, arousal>0.72), quiet/slow
   monotone (→sad), at-reference (→neutral), short high question
@@ -211,9 +211,11 @@ Bundled-vs-downloaded core items are represented honestly in the UI
   badged in the UI; default selection is not a commercial license approval.
 * **Optional DirectML for Kokoro** (`acceleration.py`): persisted `cpu` /
   `directml` setting, Windows + ≥16 GB RAM + detected-iGPU gate, explicit
-  provider selection and one CPU retry. The Windows build installs
-  `onnxruntime-directml==1.23.0`; source installs can use the `directml`
-  extra. Demucs DirectML is deliberately excluded (upstream reports ~31 GB
+  provider selection and one CPU retry. On Windows with Python 3.11+, the
+  build installs `onnxruntime-directml==1.24.4` after removing the plain
+  runtime; source installs can use the `directml` extra. Python 3.10 keeps
+  the plain CPU runtime because the compatible DirectML wheels require
+  Python 3.11+. Demucs DirectML is deliberately excluded (upstream reports ~31 GB
   VRAM and incorrect stems). Vulkan remains a watch-list item and is not
   enabled by this change; Supertonic laughter tags remain a watch-list item.
 
