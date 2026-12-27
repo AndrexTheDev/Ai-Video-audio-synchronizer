@@ -87,7 +87,15 @@ def _spoken_track(wav: Path) -> float | None:
             parts.append(np.asarray(samples, dtype=np.float32).reshape(-1) / 32768.0)
         gap = np.zeros(int(0.8 * sr), dtype=np.float32)
         lead = np.zeros(int(0.6 * sr), dtype=np.float32)
-        track = np.concatenate([lead, gap.join(parts), np.zeros(int(0.7 * sr), dtype=np.float32)])
+        # Join the sentence arrays with silent gaps.  ``gap.join(parts)``
+        # is invalid here: gap is an ndarray, not a string/list joiner.
+        pieces = [lead]
+        for index, part in enumerate(parts):
+            if index:
+                pieces.append(gap)
+            pieces.append(part)
+        pieces.append(np.zeros(int(0.7 * sr), dtype=np.float32))
+        track = np.concatenate(pieces)
         write_wav_pcm16(str(wav), track, sr)
         return len(track) / sr
     except Exception as exc:  # never let demo generation fail on the extra path
