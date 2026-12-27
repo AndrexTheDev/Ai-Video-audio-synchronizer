@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import sys
 import tarfile
 import tempfile
@@ -41,6 +42,25 @@ def read_model_card(archive: Path) -> str:
         if extracted is None:
             raise ValueError(f"{archive.name}: MODEL_CARD could not be read")
         return extracted.read().decode("utf-8")
+
+
+def summarize_model_card(card: str) -> dict:
+    """Extract the small, annotation-friendly licensing evidence from a card."""
+    def section(name: str) -> str:
+        match = re.search(
+            rf"(?ms)^## {re.escape(name)}\s*$\n(.*?)(?=^## |\Z)", card
+        )
+        return match.group(1) if match else ""
+
+    dataset = section("Dataset")
+    license_match = re.search(r"(?m)^\*\s*License:\s*(.+)$", dataset)
+    url_match = re.search(r"(?m)^\*\s*URL:\s*(.+)$", dataset)
+    training = " ".join(section("Training").split())
+    return {
+        "license": license_match.group(1).strip() if license_match else "NOT STATED",
+        "dataset_url": url_match.group(1).strip() if url_match else "",
+        "training": training,
+    }
 
 
 def audit_voice(voice, directory: Path) -> dict:
@@ -72,6 +92,10 @@ def main(argv: list[str] | None = None) -> int:
         "--only", action="append", default=[], metavar="VOICE_ID",
         help="audit only this voice id (repeatable)",
     )
+    parser.add_argument(
+        "--compact", action="store_true",
+        help="write only license/dataset/training fields (for CI annotations)",
+    )
     args = parser.parse_args(argv)
     voices = PIPER_VOICES
     if args.only:
@@ -87,9 +111,16 @@ def main(argv: list[str] | None = None) -> int:
         report = []
         for voice in voices:
             print(f"Auditing {voice.id}…", flush=True)
-            report.append(audit_voice(voice, directory))
+            record = audit_voice(voice, directory)
+            if args.compact:
+                record = {"id": record["id"], **summarize_model_card(record["model_card"])}
+            report.append(record)
     args.output.write_text(
-        json.dumps({"voices": report}, ensure_ascii=False, indent=2) + "\n",
+        json.dumps(
+            {"voices": report}, ensure_ascii=False,
+            indent=None if args.compact else 2,
+            separators=(",", ":") if args.compact else None,
+        ) + "\n",
         encoding="utf-8",
     )
     print(f"Wrote {len(report)} model cards to {args.output}")
