@@ -20,7 +20,23 @@ import sys
 from pathlib import Path
 
 
+def _ensure_frozen_console_streams() -> None:
+    """Give PyInstaller's --noconsole build writable null streams.
+
+    In a Windows GUI-subsystem exe Python may set stdout/stderr to None.
+    Third-party progress bars (notably tqdm during HF downloads) then fail
+    with ``NoneType.write`` even though the actual download is healthy.
+    Source/dev runs keep their normal console streams untouched.
+    """
+    if not getattr(sys, "frozen", False):
+        return
+    for name in ("stdout", "stderr"):
+        if getattr(sys, name, None) is None:
+            setattr(sys, name, open(os.devnull, "w"))
+
+
 def main(argv: list[str] | None = None) -> int:
+    _ensure_frozen_console_streams()
     if os.environ.get("AVSYNC_TRACE"):
         # Diagnostic aid (support/CI): periodically dump all thread stacks
         # to stderr so a hung start shows exactly where it is stuck.
@@ -55,6 +71,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="synthesize a test line with an installed voice and verify audible output, then exit")
     parser.add_argument("--kokoro-check", metavar="VOICE_ID", nargs="?", const="",
                         help="synthesize a test line with the Kokoro pack and verify audible output, then exit")
+    parser.add_argument("--demucs-check", action="store_true",
+                        help="separate a known test mix with Demucs and verify the music stem, then exit")
     parser.add_argument("--cli-video", metavar="VIDEO", help="transcribe + render a video headlessly")
     parser.add_argument("--cli-videos", nargs="+", metavar="VIDEO",
                         help="batch: transcribe + render several videos headlessly (no review)")
@@ -104,6 +122,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.kokoro_check is not None:
         return _run_kokoro_check(args.kokoro_check)
+
+    if args.demucs_check:
+        return _run_demucs_check()
 
     if args.check:
         from avsync.hardware import detect_hardware, recommend_for
@@ -166,9 +187,15 @@ def _install_component_headless(comp, ctx, report_name: str, report_fields: dict
 
     report_path = config.app_data_dir() / report_name
 
-    def _write_report(ok: bool, error: str = "") -> None:
+    def _write_report(ok: bool, error: str = "", exc: Exception | None = None) -> None:
         files = sorted(p.name for p in files_dir.glob("*")) if files_dir and files_dir.exists() else []
         _report = {**report_fields, "ok": ok, "error": error, "files": files}
+        if exc is not None:
+            import traceback
+
+            _report["traceback"] = "".join(
+                traceback.format_exception(type(exc), exc, exc.__traceback__)
+            )
         report_path.parent.mkdir(parents=True, exist_ok=True)
         report_path.write_text(json.dumps(_report, indent=2), encoding="utf-8")
         print(json.dumps(_report, indent=2))
@@ -189,7 +216,7 @@ def _install_component_headless(comp, ctx, report_name: str, report_fields: dict
     except Exception as exc:
         msg = f"{type(exc).__name__}: {exc}"
         print(f"\nInstall failed for {comp.id}: {msg}", file=sys.stderr)
-        _write_report(False, msg)
+        _write_report(False, msg, exc)
         return 1
     config.mark_component_installed(comp.id, path)
     print(f"\nComponent {comp.id} installed to {path or files_dir}")
@@ -236,6 +263,8 @@ def _run_install_component(component_id: str, profile: str = "balanced") -> int:
         files_dir = config.components_dir() / "ffmpeg"
     elif comp.id == "asr-model":
         files_dir = config.hf_cache_dir() / "hub"
+    elif comp.id == "demucs-pack":
+        files_dir = config.components_dir() / "demucs"
     else:
         files_dir = None
     return _install_component_headless(
@@ -340,6 +369,89 @@ def _run_kokoro_check(voice_id: str) -> int:
     except Exception as exc:
         report["error"] = f"{type(exc).__name__}: {exc}"
     out = config.app_data_dir() / "kokoro-check.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print(json.dumps(report, indent=2))
+    return 0 if report["ok"] else 1
+
+
+def _run_demucs_check() -> int:
+    """Prove real Demucs separation inside this build.
+
+    A short, deterministic 48 kHz mix is separated through the same
+    ``DemucsSeparator`` used by the pipeline.  The report is written to
+    app-data for the Windows CI job; success requires a stereo, non-silent
+    music stem with the input's native rate and duration.
+    """
+    import wave
+
+    import numpy as np
+
+    from avsync import config
+    from avsync.emotion import read_wav_pcm16
+    from avsync.engines import DemucsSeparator, _write_wav_stereo
+
+    report: dict = {"ok": False, "model": "htdemucs"}
+    try:
+        separator = DemucsSeparator()
+        if not separator.available():
+            raise RuntimeError(
+                "Demucs model pack is not downloaded. Install it first with: "
+                "avsync --install-component demucs-pack"
+            )
+
+        sample_rate = 48000  # pipeline's original_48k.wav rate on purpose
+        duration_s = 2.0
+        count = int(sample_rate * duration_s)
+        t = np.arange(count, dtype=np.float32) / sample_rate
+        bass = 0.22 * np.sin(2 * np.pi * 110 * t)
+        other = 0.08 * np.sin(2 * np.pi * 440 * t) + 0.04 * np.sin(2 * np.pi * 1200 * t)
+        # A little deterministic noise gives the separation a music-like
+        # component instead of relying on pure sine waves alone.
+        noise = np.random.default_rng(7).standard_normal(count).astype(np.float32) * 0.015
+        voice = np.zeros(count, dtype=np.float32)
+        for start in (0.2, 0.8, 1.4):
+            mask = (t >= start) & (t < start + 0.2)
+            voice[mask] = 0.18 * np.sin(2 * np.pi * 750 * t[mask]) * np.sin(
+                np.pi * (t[mask] - start) / 0.2
+            )
+        mix = np.stack([bass + other + noise + voice, bass + other + noise + voice]).astype(np.float32)
+
+        app_dir = config.app_data_dir()
+        app_dir.mkdir(parents=True, exist_ok=True)
+        input_path = str(app_dir / "demucs-check-in.wav")
+        output_path = str(app_dir / "demucs-check-out.wav")
+        _write_wav_stereo(input_path, mix, sample_rate)
+        separator.separate_to_music(input_path, output_path)
+
+        samples, output_sr = read_wav_pcm16(output_path)
+        pcm = np.asarray(samples, dtype=np.float32).reshape(-1) / 32768.0
+        rms = float(np.sqrt(np.mean(np.square(pcm)))) if len(pcm) else 0.0
+        output_duration = len(pcm) / output_sr if output_sr else 0.0
+        with wave.open(output_path, "rb") as wf:
+            channels = int(wf.getnchannels())
+        report.update({
+            "input_sample_rate": sample_rate,
+            "sample_rate": int(output_sr),
+            "duration_in_s": round(duration_s, 3),
+            "duration_out_s": round(output_duration, 3),
+            "channels": channels,
+            "rms": round(rms, 5),
+            "wav_in": input_path,
+            "wav_out": output_path,
+        })
+        report["ok"] = bool(
+            output_sr == sample_rate
+            and channels == 2
+            and abs(output_duration - duration_s) <= 0.25
+            and rms > 0.0001
+        )
+        if not report["ok"]:
+            report["error"] = "music stem failed rate/duration/channel/RMS verification"
+    except Exception as exc:
+        report["error"] = f"{type(exc).__name__}: {exc}"
+
+    out = config.app_data_dir() / "demucs-check.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(json.dumps(report, indent=2))

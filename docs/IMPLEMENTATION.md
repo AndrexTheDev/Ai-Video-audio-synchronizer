@@ -159,7 +159,9 @@ Bundled-vs-downloaded core items are represented honestly in the UI
 
 * `build_windows.bat` → venv → `pip install -r requirements.txt pyinstaller`
   → PyInstaller onedir spec (`collect_all` for faster-whisper/ctranslate2/
-  sherpa-onnx/argostranslate/pywebview; UI files as datas; no console).
+  sherpa-onnx/Kokoro/Demucs and their native audio/HF dependencies,
+  pywebview; UI files as datas; no console). The Demucs exporter is excluded
+  so torch is not pulled into the app bundle.
 * `.github/workflows/build-windows.yml`: tests → PyInstaller →
   `AVSync-windows.zip` artifact. Unsigned by default (SmartScreen bypass
   documented) — a code-signing cert is the only optional paid item.
@@ -168,7 +170,7 @@ Bundled-vs-downloaded core items are represented honestly in the UI
 
 ## 9. Testing
 
-`python -m pytest -q` — 28 tests, no downloads:
+`python -m pytest -q` — 88 tests, no model downloads:
 
 * emotion: synthetic loud/fast (→happy/angry, arousal>0.72), quiet/slow
   monotone (→sad), at-reference (→neutral), short high question
@@ -181,22 +183,28 @@ Bundled-vs-downloaded core items are represented honestly in the UI
 * pipeline: FakeAsr segmentation, job.json round-trip, **full demo dub**
   (transcribe→emotion→translate→render→mp4+srt) when ffmpeg exists, and
   the Api demo project used by the preview.
+* Demucs: real-API argument forwarding, HF-cache install/status/delete,
+  native-rate WAV output and the `--demucs-check` report are tested with a
+  fake runtime and real WAV files; the Windows job supplies the real-model
+  packaged-exe proof.
 
 ## 10. Known limitations & roadmap
 
-* **Real-model runs happen on the user's PC.** This repo's CI/dev
-  environment cannot download HF models, so Whisper/SenseVoice/sherpa TTS
-  paths are code-complete but exercised with fakes here. First Windows
-  beta should run the golden set from CONCEPT.md §11.
+* **Real-model downloads need a network-connected runner or user PC.** The
+  local sandbox cannot reliably download model files; Windows CI exercises
+  real Piper, Kokoro and Demucs downloads/runtime paths, while the remaining
+  optional models still need the golden-set validation from CONCEPT.md §11.
 * sherpa-onnx embedding-config API differs between versions — the
   diarizer tries the known constructors and reports a clear error.
-* Kokoro/Demucs engines wrap their pip packages defensively; if the
-  package is absent, Piper/ducking fallbacks keep the app functional.
+* Kokoro/Demucs engines wrap their pip packages defensively; if a package
+  or its optional model pack is absent, Piper/ducking fallbacks keep the
+  app functional. Demucs uses Python 3.11+ for its 0.3.x runtime.
 * Per-voice Piper licenses: each voice card links its MODEL_CARD; offered
   defaults are the widely-used permissive sets, but commercial
   redistribution should re-check the specific voice.
-* Roadmap (next): laughter tags via Supertonic if maintenance resumes,
-  batch queue, optional Vulkan acceleration toggle for iGPUs with ≥16 GB.
+* Roadmap (next): per-voice license review, optional Vulkan acceleration
+  toggle for iGPUs with ≥16 GB, and laughter tags via Supertonic if
+  maintenance resumes.
 
 ### Implemented in v0.2
 
@@ -283,11 +291,26 @@ Bundled-vs-downloaded core items are represented honestly in the UI
   es/fr/it/pt-br by voice-id prefix — previously always en-us), and the
   spec now collects `espeakng_loader` + `phonemizer` so the bundled
   espeak-ng shared library/data actually ship in the exe.
+* **Demucs hardened against the real API**: `DemucsSeparator` calls
+  `separate(..., model="htdemucs", stems=["drums", "bass", "other"],
+  cache_dir=...)` and sums the instrumental stems. The catalog installer
+  uses `prewarm(["htdemucs"])` into `components/demucs`, with status/delete
+  based on the resulting HF cache instead of a flat ONNX file. Output keeps
+  the input's native sample rate (not a hard-coded 44.1 kHz), which matters
+  for the pipeline's 48 kHz background. `--demucs-check` writes a JSON/WAV
+  proof report; Windows CI installs the real ~320 MB pack and separates a
+  48 kHz test mix through the packaged exe. The spec collects the inference
+  runtime, `soundfile`/`_soundfile_data`, `soxr` and HF download dependencies,
+  while excluding the torch-based model exporter. The noconsole entry point
+  also supplies writable null stdout/stderr fallbacks, preventing tqdm/HF
+  progress bars from crashing on `None` streams. demucs-onnx 0.3.x is
+  declared for Python 3.11+; Python 3.10 core installs keep a clear fallback.
 * **Legacy BPE Argos packages** supported: pairs whose `.argosmodel`
   ships `bpe.model` instead of `sentencepiece.model` now load too —
   Moses tokenize/normalize via sacremoses + a compact subword-nmt BPE
   segmenter (verified byte-identical against upstream argostranslate's
   BPETokenizer for codes v0.1 and v0.2). `_pair_installed` /
   `installed_pairs` accept either tokenizer model.
-* Roadmap (next): laughter tags via Supertonic if maintenance resumes,
-  optional Vulkan acceleration toggle for iGPUs with ≥16 GB.
+* Roadmap (next): per-voice license review, optional Vulkan acceleration
+  toggle for iGPUs with ≥16 GB, and laughter tags via Supertonic if
+  maintenance resumes.

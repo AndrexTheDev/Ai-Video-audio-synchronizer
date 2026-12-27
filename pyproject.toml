@@ -21,6 +21,9 @@ dependencies = [
     "ctranslate2>=4.0",
     "sentencepiece>=0.1.99",
     "sacremoses>=0.0.53",
+    # demucs-onnx 0.3.x requires Python 3.11; the optional engine has a
+    # clear fallback on older Python versions.
+    "demucs-onnx>=0.3.5; python_version >= '3.11'",
     "sherpa-onnx>=1.10.0,<2.0",
     "kokoro-onnx",
     "psutil>=5.9.0",

@@ -13,7 +13,8 @@ concurrency:
 jobs:
   build:
     runs-on: windows-latest
-    timeout-minutes: 45
+    # Demucs adds a real ~320 MB model download and an ONNX separation proof.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -293,6 +294,69 @@ jobs:
           if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
           if (-not $ok) { throw "kokoro check failed" }
           Write-Host "Kokoro synthesis verified."
+      - name: Install Demucs pack via EXE
+        shell: pwsh
+        timeout-minutes: 25
+        run: |
+          # Real HTDemucs download through the app's own installer. The
+          # demucs-onnx prewarm API owns the HF cache layout under app-data.
+          $f = Join-Path $env:LOCALAPPDATA "AVSync\install-component.json"
+          if (Test-Path $f) { Remove-Item $f -Force }
+          $p = Start-Process -FilePath "dist\AVSync\AVSync.exe" -ArgumentList @("--install-component", "demucs-pack") -PassThru
+          $deadline = (Get-Date).AddSeconds(1200)
+          while ((Get-Date) -lt $deadline -and -not (Test-Path $f) -and -not $p.HasExited) { Start-Sleep -Seconds 5 }
+          $ok = $false
+          if (Test-Path $f) {
+            $report = Get-Content $f -Raw
+            Write-Host "install-component.json: $report"
+            $ok = ($report -match '"ok":\s*true')
+            if (-not $ok) {
+              try { $errVal = ($report | ConvertFrom-Json).error } catch { $errVal = "(unparsable report)" }
+              Write-Host "::error::Demucs pack install failed: $errVal"
+              try {
+                $traceVal = ($report | ConvertFrom-Json).traceback
+                if ($traceVal) {
+                  $traceVal = $traceVal -replace '[\r\n]+', ' | '
+                  if ($traceVal.Length -gt 12000) { $traceVal = $traceVal.Substring($traceVal.Length - 12000) }
+                  Write-Host "::error::Demucs traceback: $traceVal"
+                }
+              } catch {}
+            }
+          } else {
+            Write-Host "::error::Demucs pack install produced no report. exited=$($p.HasExited)"
+          }
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+          if (-not $ok) { throw "demucs pack install failed" }
+          Write-Host "Demucs pack installed via EXE."
+      - name: Separate test mix via EXE (demucs proof)
+        shell: pwsh
+        timeout-minutes: 15
+        run: |
+          # Real HTDemucs separation through the bundled EXE. The headless
+          # check uses a 48 kHz mix and verifies rate, duration, channels,
+          # and non-silent music output, not just process startup.
+          $f = Join-Path $env:LOCALAPPDATA "AVSync\demucs-check.json"
+          if (Test-Path $f) { Remove-Item $f -Force }
+          $p = Start-Process -FilePath "dist\AVSync\AVSync.exe" -ArgumentList @("--demucs-check") -PassThru
+          $deadline = (Get-Date).AddSeconds(720)
+          while ((Get-Date) -lt $deadline -and -not (Test-Path $f) -and -not $p.HasExited) { Start-Sleep -Seconds 5 }
+          $ok = $false
+          if (Test-Path $f) {
+            $report = Get-Content $f -Raw
+            Write-Host "demucs-check.json: $report"
+            $ok = ($report -match '"ok":\s*true')
+            if (-not $ok) {
+              try { $errVal = ($report | ConvertFrom-Json).error } catch { $errVal = "(unparsable report)" }
+              Write-Host "::error::Demucs check failed: $errVal"
+              $bundle = (Get-ChildItem "dist\AVSync\_internal" -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'demucs|soundfile|sndfile|soxr' } | Select-Object -First 15 | ForEach-Object { $_.Name }) -join ','
+              Write-Host "::error::Bundle demucs/soundfile/soxr files: $bundle"
+            }
+          } else {
+            Write-Host "::error::Demucs check produced no demucs-check.json. exited=$($p.HasExited)"
+          }
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+          if (-not $ok) { throw "demucs check failed" }
+          Write-Host "Demucs separation verified."
       - name: Stage real components via EXE (ffmpeg + Whisper tiny + Argos + EN voice)
         shell: pwsh
         timeout-minutes: 25
