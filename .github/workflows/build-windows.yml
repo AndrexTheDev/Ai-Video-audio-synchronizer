@@ -357,13 +357,14 @@ jobs:
           if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
           if (-not $ok) { throw "demucs check failed" }
           Write-Host "Demucs separation verified."
-      - name: Stage real components via EXE (ffmpeg + Whisper tiny + Argos + EN voice)
+      - name: Stage real components via EXE (ffmpeg + Whisper base + Argos + EN voice)
         shell: pwsh
         timeout-minutes: 25
         run: |
           # Stage everything the end-to-end dub needs through the exe's own
-          # catalog paths: BtbN ffmpeg, Whisper tiny (light profile), Argos
-          # EN->DE, and an English Piper voice for the spoken demo.
+          # catalog paths: BtbN ffmpeg, the light profile's Whisper base
+          # model (the same model used by the CLI dub below), Argos EN->DE,
+          # and an English Piper voice for the spoken demo.
           function Install-ViaExe($label, $exeArgs, $reportName) {
             $report = Join-Path $env:LOCALAPPDATA "AVSync\$reportName"
             if (Test-Path $report) { Remove-Item $report -Force }
@@ -386,7 +387,7 @@ jobs:
             Write-Host "$label installed."
           }
           Install-ViaExe "ffmpeg" @("--install-component", "ffmpeg") "install-component.json"
-          Install-ViaExe "whisper-tiny" @("--install-component", "asr-model", "--profile", "light") "install-component.json"
+          Install-ViaExe "whisper-base" @("--install-component", "asr-model", "--profile", "light") "install-component.json"
           Install-ViaExe "argos-en-de" @("--install-component", "argos-en-de") "install-component.json"
           Install-ViaExe "en-voice-amy" @("--install-voice", "en_US-amy-medium") "install-voice.json"
       - name: Generate spoken demo video
@@ -397,8 +398,16 @@ jobs:
           # speech as the audio track (Whisper-understandable) instead of
           # tone bursts.
           $env:AVSYNC_HOME = "$env:LOCALAPPDATA\AVSync"
-          python scripts\make_demo_video.py
-          if ($LASTEXITCODE -ne 0) { throw "demo generation failed" }
+          python scripts\make_demo_video.py > demo-generation.log 2>&1
+          $demoExit = $LASTEXITCODE
+          $demoLog = Get-Content demo-generation.log -Raw
+          Write-Host $demoLog
+          # Tone bursts are useful for the UI demo but are not an E2E speech
+          # proof. Never silently accept that fallback in this CI job.
+          if ($demoExit -ne 0 -or $demoLog -notmatch "Spoken demo track") {
+            Write-Host "::error::Real spoken demo was not generated. Log: $demoLog"
+            throw "demo generation did not produce real speech"
+          }
           if (-not (Test-Path "demo\sample.mp4")) { throw "demo\sample.mp4 was not generated" }
           Write-Host "Demo video ready: $((Get-Item demo\sample.mp4).Length) bytes"
       - name: Dub demo end-to-end via EXE (Whisper + Argos + Piper)
@@ -406,7 +415,7 @@ jobs:
         timeout-minutes: 18
         run: |
           # The full real pipeline inside the packaged exe:
-          # EN speech -> Whisper tiny -> Argos EN->DE -> Piper DE -> mux.
+          # EN speech -> Whisper base -> Argos EN->DE -> Piper DE -> mux.
           $out = "demo\sample_de_dubbed.mp4"
           if (Test-Path $out) { Remove-Item $out -Force }
           $p = Start-Process -FilePath "dist\AVSync\AVSync.exe" -ArgumentList @("--cli-video", "demo\sample.mp4", "--target", "de", "--profile", "light") -RedirectStandardOutput dub-out.txt -RedirectStandardError dub-err.txt -PassThru
