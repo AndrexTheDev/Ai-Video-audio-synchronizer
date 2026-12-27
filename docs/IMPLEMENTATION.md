@@ -170,7 +170,7 @@ Bundled-vs-downloaded core items are represented honestly in the UI
 
 ## 9. Testing
 
-`python -m pytest -q` — 90 tests, no model downloads:
+`python -m pytest -q` — 94 tests, no model downloads:
 
 * emotion: synthetic loud/fast (→happy/angry, arousal>0.72), quiet/slow
   monotone (→sad), at-reference (→neutral), short high question
@@ -199,12 +199,11 @@ Bundled-vs-downloaded core items are represented honestly in the UI
 * Kokoro/Demucs engines wrap their pip packages defensively; if a package
   or its optional model pack is absent, Piper/ducking fallbacks keep the
   app functional. Demucs uses Python 3.11+ for its 0.3.x runtime.
-* Per-voice Piper licenses: each voice card links its MODEL_CARD; offered
-  defaults are the widely-used permissive sets, but commercial
-  redistribution should re-check the specific voice.
-* Roadmap (next): per-voice license review, optional Vulkan acceleration
-  toggle for iGPUs with ≥16 GB, and laughter tags via Supertonic if
-  maintenance resumes.
+* Per-voice Piper licenses: `docs/VOICE_LICENSES.md` records the shipped
+  MODEL_CARD and training-chain review. Restricted/unclear entries are
+  badged in the UI; default selection is not a commercial license approval.
+* Roadmap (next): optional Vulkan acceleration toggle for iGPUs with ≥16 GB,
+  and laughter tags via Supertonic if maintenance resumes.
 
 ### Implemented in v0.2
 
@@ -314,6 +313,9 @@ Bundled-vs-downloaded core items are represented honestly in the UI
   segmenter (verified byte-identical against upstream argostranslate's
   BPETokenizer for codes v0.1 and v0.2). `_pair_installed` /
   `installed_pairs` accept either tokenizer model.
-* Roadmap (next): per-voice license review, optional Vulkan acceleration
-  toggle for iGPUs with ≥16 GB, and laughter tags via Supertonic if
-  maintenance resumes.
+* **Piper voice-card review**: shipped MODEL_CARD license and training-chain
+  findings are recorded in `docs/VOICE_LICENSES.md`; the catalog exposes a
+  review status and the UI shows a warning badge. Public-domain alternatives
+  are available for the real English demo/CI speech path.
+* Roadmap (next): optional Vulkan acceleration toggle for iGPUs with ≥16 GB,
+  and laughter tags via Supertonic if maintenance resumes.

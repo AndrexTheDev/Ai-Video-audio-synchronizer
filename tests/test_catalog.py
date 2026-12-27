@@ -92,3 +92,22 @@ def test_char_budget_scales_with_slot_and_emotion():
     assert fast > en
     assert length_warning("x" * 200, en) is not None
     assert length_warning("short", en) is None
+
+
+def test_piper_license_review_status_and_audited_alternatives():
+    by_id = {voice.id: voice for voice in catalog.PIPER_VOICES}
+    assert by_id["en_US-lessac-medium"].license_status == "restricted"
+    assert "Lessac" in by_id["en_US-lessac-medium"].license_note
+    assert by_id["de_DE-kerstin-low"].license_status == "restricted"
+    assert "Ryan" in by_id["de_DE-kerstin-low"].license_note
+    assert by_id["it_IT-riccardo-x_low"].license_status == "review_required"
+
+    for voice_id in (
+        "en_US-ljspeech-medium", "en_US-kristin-medium",
+        "en_US-norman-medium", "es_ES-carlfm-x_low",
+    ):
+        voice = by_id[voice_id]
+        assert voice.license_status == "public_domain"
+        component = catalog._voice_component(voice).to_dict()
+        assert component["license_status"] == "public_domain"
+        assert "MODEL_CARD" in component["license"]
