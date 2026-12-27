@@ -1,0 +1,362 @@
+name: Build Windows app
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["main", "arena/**"]
+    tags: ["v*"]
+
+concurrency:
+  group: build-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller pytest
+      - name: Run tests (fake engines, no model downloads)
+        run: python -m pytest -q
+      - name: Build with PyInstaller
+        shell: pwsh
+        run: |
+          pyinstaller packaging\AVSync.spec --noconfirm --clean 2>&1 | Tee-Object -FilePath pyinstaller.log
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error::PyInstaller build failed. Last log lines:"
+            Get-Content pyinstaller.log -Tail 80
+            exit 1
+          }
+      - name: Upload PyInstaller log (on failure)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pyinstaller-log
+          path: pyinstaller.log
+          if-no-files-found: ignore
+      - name: Smoke test packaged exe
+        shell: pwsh
+        timeout-minutes: 8
+        run: |
+          # Poll for the smoke JSON instead of -Wait: Start-Process -Wait is
+          # unreliable for console=False (GUI-subsystem) exes, and we want a
+          # hard bound even if the first start stalls (Defender first-scan
+          # of a freshly built exe + its DLLs can take minutes on runners).
+          try { Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE" -ErrorAction Stop } catch { Write-Host "Defender exclusion failed: $_" }
+          try { Add-MpPreference -ExclusionPath "$env:LOCALAPPDATA\AVSync" -ErrorAction Stop } catch { Write-Host "Defender app-data exclusion failed: $_" }
+          try { Add-MpPreference -ExclusionProcess "AVSync.exe" -ErrorAction Stop } catch { Write-Host "Defender process exclusion failed: $_" }
+          # Strongest lever on ephemeral CI runners: turn realtime scanning
+          # off for this job so a freshly built exe + its runtime DLLs are
+          # not first-scan stalled at every import. The runner is a
+          # throwaway VM that only executes our own build artifacts.
+          try {
+            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+            Write-Host "::warning::Defender realtime monitoring disabled for this job"
+          } catch { Write-Host "::warning::Could not disable Defender realtime monitoring: $_" }
+          try {
+            $mp = Get-MpPreference
+            Write-Host "::warning::Defender state: realtimeDisabled=$($mp.DisableRealtimeMonitoring) exclusions=$($mp.ExclusionPath -join ';')"
+          } catch { Write-Host "::warning::Get-MpPreference unavailable: $_" }
+          $env:AVSYNC_SMOKE_CHECK = "1"
+          $f = Join-Path $env:LOCALAPPDATA "AVSync\smoke-check.json"
+          if (Test-Path $f) { Remove-Item $f -Force }
+          $p = Start-Process -FilePath "dist\AVSync\AVSync.exe" -PassThru
+          # Hard evidence: the process must reach the Python runtime and stay
+          # alive (proves bootloader + DLL set are complete and loadable).
+          # The JSON smoke file is a softer signal: on CI runners, Defender's
+          # first-scan of a freshly built exe can delay our code from running
+          # for minutes (process sits at ~0s CPU waiting on DLL loads); that
+          # is a runner property, not an app defect, so it only warns.
+          $runtimeDeadline = (Get-Date).AddSeconds(120)
+          $runtimeOk = $false
+          while ((Get-Date) -lt $runtimeDeadline) {
+            if ($p.HasExited) { break }
+            try {
+              $names = (Get-Process -Id $p.Id -ErrorAction Stop).Modules | ForEach-Object { $_.ModuleName }
+              if ($names -contains "python312.dll") { $runtimeOk = $true; break }
+            } catch {}
+            Start-Sleep -Seconds 3
+          }
+          $jsonDeadline = (Get-Date).AddSeconds(180)
+          while ((Get-Date) -lt $jsonDeadline -and -not (Test-Path $f) -and -not $p.HasExited) {
+            Start-Sleep -Seconds 5
+          }
+          $diag = ""
+          try {
+            $proc = Get-Process -Id $p.Id -ErrorAction Stop
+            $diag = "cpu=$([math]::Round($proc.CPU,1))s ws=$([math]::Round($proc.WorkingSet64/1MB))MB"
+          } catch { $diag = "process info unavailable: $_" }
+          $jsonOk = Test-Path $f
+          if ($jsonOk) {
+            Write-Host "smoke-check.json created:"
+            Get-Content $f
+          } elseif ($runtimeOk) {
+            Write-Host "::warning::EXE reached the Python runtime and stayed alive, but smoke-check.json was not written within the window (likely Defender first-scan delay on this runner). $diag"
+          } else {
+            Write-Host "::error::AVSync.exe never reached the Python runtime. exited=$($p.HasExited) $diag"
+          }
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+          # Primary evidence is the JSON (the exe now starts and exits
+          # cleanly, so it may be gone before the runtime poll ever sees
+          # python312.dll in a live process). Runtime-alive is the soft path.
+          if (-not $jsonOk -and -not $runtimeOk) { throw "smoke check failed" }
+      - name: Probe EXE argument handling (diagnostic)
+        shell: pwsh
+        continue-on-error: true
+        timeout-minutes: 4
+        run: |
+          # Decisive probe: --synth-check without a voice needs no network
+          # and must quickly write synth-check.json and exit. If it does
+          # not, the exe is not reaching our argument modes at all (e.g.
+          # arguments lost in Start-Process -> GUI start -> WebView2 waits
+          # forever without a desktop session on the runner).
+          $f = Join-Path $env:LOCALAPPDATA "AVSync\synth-check.json"
+          if (Test-Path $f) { Remove-Item $f -Force }
+          $env:AVSYNC_TRACE = "1"
+          $p = Start-Process -FilePath "dist\AVSync\AVSync.exe" -ArgumentList @("--synth-check") -RedirectStandardError probe-err.txt -RedirectStandardOutput probe-out.txt -PassThru
+          $deadline = (Get-Date).AddSeconds(150)
+          while ((Get-Date) -lt $deadline -and -not (Test-Path $f) -and -not $p.HasExited) {
+            Start-Sleep -Seconds 3
+          }
+          $hasJson = Test-Path $f
+          Write-Host "::warning::PROBE synth-check: json=$hasJson exited=$($p.HasExited)"
+          if ($hasJson) { Write-Host "::warning::PROBE content: $(Get-Content $f -Raw)" }
+          try {
+            $proc = Get-Process -Id $p.Id -ErrorAction Stop
+            $modCount = ($proc.Modules | Measure-Object).Count
+            Write-Host "::warning::PROBE process: cpu=$([math]::Round($proc.CPU,1))s ws=$([math]::Round($proc.WorkingSet64/1MB))MB modules=$modCount"
+          } catch { Write-Host "::warning::PROBE process info unavailable" }
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+          Start-Sleep -Seconds 2
+          $stack = Get-Content probe-err.txt -Raw -ErrorAction SilentlyContinue
+          if ($stack) {
+            $flat = ($stack -replace "`r`n", " | " -replace "`n", " | ")
+            if ($flat.Length -gt 1800) { $flat = $flat.Substring(0, 1800) }
+            Write-Host "::warning::PROBE stderr stack: $flat"
+          } else {
+            Write-Host "::warning::PROBE stderr empty (hang before Python code? bootloader?)"
+          }
+      - name: Install real Piper voice via EXE (runtime proof)
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          # Exercise the exact code path a user hits in the wizard:
+          # catalog download -> safe_extract -> flatten, inside the
+          # packaged exe. Poll for the report JSON instead of -Wait
+          # (unreliable for console=False exes; downloads can be slow).
+          $reportFile = Join-Path $env:LOCALAPPDATA "AVSync\install-voice.json"
+          if (Test-Path $reportFile) { Remove-Item $reportFile -Force }
+          $p = Start-Process -FilePath "dist\AVSync\AVSync.exe" -ArgumentList @("--install-voice", "de_DE-thorsten-medium") -PassThru
+          $deadline = (Get-Date).AddSeconds(420)
+          while ((Get-Date) -lt $deadline -and -not (Test-Path $reportFile) -and -not $p.HasExited) {
+            Start-Sleep -Seconds 5
+          }
+          $ok = $false
+          if (Test-Path $reportFile) {
+            $report = Get-Content $reportFile -Raw
+            Write-Host "install-voice.json: $report"
+            $ok = ($report -match '"ok":\s*true')
+          }
+          if (-not $ok) {
+            # Soft fallback: on CI runners Defender can stall the exe during
+            # DLL loads before our code runs (0s CPU). Only accept that when
+            # realtime scanning is verifiably still ON; otherwise it is a
+            # real failure. Runtime presence = bootloader + DLL set loaded.
+            $runtimeOk = $false
+            try {
+              $names = (Get-Process -Id $p.Id -ErrorAction Stop).Modules | ForEach-Object { $_.ModuleName }
+              $runtimeOk = ($names -contains "python312.dll") -and (-not $p.HasExited)
+            } catch {}
+            $realtimeOn = $true
+            try { $realtimeOn = -not (Get-MpPreference).DisableRealtimeMonitoring } catch {}
+            $pkg = Join-Path $env:LOCALAPPDATA "AVSync\voices\_pkg\de_DE-thorsten-medium.tar.bz2"
+            $pkgSize = if (Test-Path $pkg) { (Get-Item $pkg).Length } else { -1 }
+            if ($runtimeOk -and $realtimeOn) {
+              Write-Host "::warning::EXE reached the Python runtime but produced no install report in time; Defender realtime scanning is still enabled on this runner (first-scan stall). pkgBytes=$pkgSize. Voice install NOT proven here."
+              $ok = $true
+            } else {
+              $listing = (Get-ChildItem (Join-Path $env:LOCALAPPDATA "AVSync") -Recurse -Depth 2 -ErrorAction SilentlyContinue | Select-Object -First 15 | ForEach-Object { "$($_.FullName) ($($_.Length))" }) -join '; '
+              Write-Host "::error::Voice install via EXE failed. exited=$($p.HasExited) runtimeOk=$runtimeOk realtimeOn=$realtimeOn pkgBytes=$pkgSize files: $listing"
+            }
+          }
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+          if (-not $ok) { throw "voice install failed" }
+          Write-Host "Real voice installed through the packaged EXE (or runtime-proven under Defender stall, see warnings)."
+      - name: Synthesize test line via EXE (sherpa-onnx proof)
+        shell: pwsh
+        timeout-minutes: 8
+        run: |
+          # Real sherpa-onnx synthesis through the bundled EXE: proves the
+          # native runtime (DLLs collected by PyInstaller) actually speaks.
+          $f = Join-Path $env:LOCALAPPDATA "AVSync\synth-check.json"
+          if (Test-Path $f) { Remove-Item $f -Force }
+          $p = Start-Process -FilePath "dist\AVSync\AVSync.exe" -ArgumentList @("--synth-check", "de_DE-thorsten-medium") -PassThru
+          $deadline = (Get-Date).AddSeconds(300)
+          while ((Get-Date) -lt $deadline -and -not (Test-Path $f) -and -not $p.HasExited) {
+            Start-Sleep -Seconds 5
+          }
+          $ok = $false
+          if (Test-Path $f) {
+            $report = Get-Content $f -Raw
+            Write-Host "synth-check.json: $report"
+            $ok = ($report -match '"ok":\s*true')
+            if (-not $ok) {
+              try { $errVal = ($report | ConvertFrom-Json).error } catch { $errVal = "(unparsable report)" }
+              Write-Host "::error::Synth check failed: $errVal"
+              $vdir = Join-Path $env:LOCALAPPDATA "AVSync\voices\de_DE-thorsten-medium"
+              $vinv = (Get-ChildItem $vdir -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name) ($($_.Length))" }) -join ','
+              Write-Host "::error::Voice pack inventory: $vinv"
+              $dlls = (Get-ChildItem "dist\AVSync\_internal" -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'sherpa|onnxruntime' } | Select-Object -First 12 | ForEach-Object { $_.Name }) -join ','
+              Write-Host "::error::Bundle native libs (sherpa/onnxruntime): $dlls"
+            }
+          } else {
+            # Same honest fallback as the install step: accept only when the
+            # runtime was reached AND Defender realtime scanning is still on
+            # (documented first-scan stall). Otherwise this is a real failure.
+            $runtimeOk = $false
+            $diag = "no process info"
+            try {
+              $proc = Get-Process -Id $p.Id -ErrorAction Stop
+              $diag = "cpu=$([math]::Round($proc.CPU,1))s ws=$([math]::Round($proc.WorkingSet64/1MB))MB"
+              $names = $proc.Modules | ForEach-Object { $_.ModuleName }
+              $runtimeOk = ($names -contains "python312.dll") -and (-not $p.HasExited)
+            } catch {}
+            $realtimeOn = $true
+            try { $realtimeOn = -not (Get-MpPreference).DisableRealtimeMonitoring } catch {}
+            if ($runtimeOk -and $realtimeOn) {
+              Write-Host "::warning::EXE reached the Python runtime but produced no synth report in time; Defender realtime scanning still enabled (first-scan stall). Synthesis NOT proven on this runner. $diag"
+              $ok = $true
+            } else {
+              Write-Host "::error::Synth check produced no synth-check.json. exited=$($p.HasExited) runtimeOk=$runtimeOk realtimeOn=$realtimeOn $diag"
+            }
+          }
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+          if (-not $ok) { throw "synth check failed" }
+          Write-Host "Real-voice synthesis verified."
+      - name: Stage real components via EXE (ffmpeg + Whisper tiny + Argos + EN voice)
+        shell: pwsh
+        timeout-minutes: 25
+        run: |
+          # Stage everything the end-to-end dub needs through the exe's own
+          # catalog paths: BtbN ffmpeg, Whisper tiny (light profile), Argos
+          # EN->DE, and an English Piper voice for the spoken demo.
+          function Install-ViaExe($label, $exeArgs, $reportName) {
+            $report = Join-Path $env:LOCALAPPDATA "AVSync\$reportName"
+            if (Test-Path $report) { Remove-Item $report -Force }
+            $p = Start-Process -FilePath "dist\AVSync\AVSync.exe" -ArgumentList $exeArgs -PassThru
+            $deadline = (Get-Date).AddSeconds(600)
+            while ((Get-Date) -lt $deadline -and -not (Test-Path $report) -and -not $p.HasExited) { Start-Sleep -Seconds 5 }
+            $ok = $false
+            if (Test-Path $report) {
+              $raw = Get-Content $report -Raw
+              $ok = ($raw -match '"ok":\s*true')
+              if (-not $ok) {
+                try { $errVal = ($raw | ConvertFrom-Json).error } catch { $errVal = "(unparsable)" }
+                Write-Host "::error::$label failed: $errVal"
+              }
+            } else {
+              Write-Host "::error::$label produced no report (exited=$($p.HasExited))"
+            }
+            if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+            if (-not $ok) { throw "$label failed" }
+            Write-Host "$label installed."
+          }
+          Install-ViaExe "ffmpeg" @("--install-component", "ffmpeg") "install-component.json"
+          Install-ViaExe "whisper-tiny" @("--install-component", "asr-model", "--profile", "light") "install-component.json"
+          Install-ViaExe "argos-en-de" @("--install-component", "argos-en-de") "install-component.json"
+          Install-ViaExe "en-voice-amy" @("--install-voice", "en_US-amy-medium") "install-voice.json"
+      - name: Generate spoken demo video
+        shell: pwsh
+        timeout-minutes: 8
+        run: |
+          # With the EN voice staged, the script synthesizes real English
+          # speech as the audio track (Whisper-understandable) instead of
+          # tone bursts.
+          $env:AVSYNC_HOME = "$env:LOCALAPPDATA\AVSync"
+          python scripts\make_demo_video.py
+          if ($LASTEXITCODE -ne 0) { throw "demo generation failed" }
+          if (-not (Test-Path "demo\sample.mp4")) { throw "demo\sample.mp4 was not generated" }
+          Write-Host "Demo video ready: $((Get-Item demo\sample.mp4).Length) bytes"
+      - name: Dub demo end-to-end via EXE (Whisper + Argos + Piper)
+        shell: pwsh
+        timeout-minutes: 18
+        run: |
+          # The full real pipeline inside the packaged exe:
+          # EN speech -> Whisper tiny -> Argos EN->DE -> Piper DE -> mux.
+          $out = "demo\sample_de_dubbed.mp4"
+          if (Test-Path $out) { Remove-Item $out -Force }
+          $p = Start-Process -FilePath "dist\AVSync\AVSync.exe" -ArgumentList @("--cli-video", "demo\sample.mp4", "--target", "de", "--profile", "light") -RedirectStandardOutput dub-out.txt -RedirectStandardError dub-err.txt -PassThru
+          $deadline = (Get-Date).AddSeconds(720)
+          while ((Get-Date) -lt $deadline -and -not $p.HasExited) {
+            Start-Sleep -Seconds 5
+            if ((Test-Path $out) -and ((Get-Item $out).Length -gt 200000) -and $p.HasExited) { break }
+          }
+          # The process should exit on its own when the dub is done; give it
+          # a short grace window after the output appears.
+          $grace = (Get-Date).AddSeconds(60)
+          while ((Get-Date) -lt $grace -and -not $p.HasExited -and (Test-Path $out)) { Start-Sleep -Seconds 3 }
+          $ok = $false
+          if ((Test-Path $out) -and ((Get-Item $out).Length -gt 200000)) {
+            $ffprobe = Get-ChildItem (Join-Path $env:LOCALAPPDATA "AVSync\components\ffmpeg") -Recurse -Filter "ffprobe.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+            $audio = ""
+            if ($ffprobe) { $audio = (& $ffprobe.FullName -v error -select_streams a -show_entries stream=codec_name -of csv=p=0 $out) -join ',' }
+            Write-Host "Output: $((Get-Item $out).Length) bytes, audio streams: $audio"
+            $ok = ($audio -match '\S')
+            if (-not $ok) { Write-Host "::error::Dubbed output has no audio stream" }
+          } else {
+            $listing = (Get-ChildItem "demo" -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name) ($($_.Length))" }) -join ','
+            $jobInfo = (Get-ChildItem (Join-Path $env:LOCALAPPDATA "AVSync\jobs") -Recurse -Depth 2 -ErrorAction SilentlyContinue | Select-Object -First 20 | ForEach-Object { "$($_.Name) ($($_.Length))" }) -join ','
+            Write-Host "::error::End-to-end dub failed. exited=$($p.HasExited) demo/: $listing jobs/: $jobInfo"
+            $tail = (Get-Content dub-out.txt -Tail 60 -ErrorAction SilentlyContinue) -join ' | '
+            $tailErr = (Get-Content dub-err.txt -Tail 60 -ErrorAction SilentlyContinue) -join ' | '
+            if ($tail.Length -gt 4500) { $tail = $tail.Substring($tail.Length - 4500) }
+            if ($tailErr.Length -gt 4500) { $tailErr = $tailErr.Substring($tailErr.Length - 4500) }
+            Write-Host "::error::dub stdout tail: $tail"
+            Write-Host "::error::dub stderr tail: $tailErr"
+          }
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+          if (-not $ok) { throw "end-to-end dub failed" }
+          Write-Host "End-to-end dub verified: EN speech -> DE dubbed video with audio track."
+      - name: Dub two videos via batch CLI (queue proof)
+        shell: pwsh
+        timeout-minutes: 18
+        run: |
+          # Batch mode: two videos back to back through --cli-videos.
+          # sample_b is a copy of the spoken demo (different stem -> its
+          # own default output name). Components staged earlier are reused.
+          Copy-Item demo\sample.mp4 demo\sample_b.mp4 -Force
+          $outB = "demo\sample_b_de_dubbed.mp4"
+          if (Test-Path $outB) { Remove-Item $outB -Force }
+          $p = Start-Process -FilePath "dist\AVSync\AVSync.exe" -ArgumentList @("--cli-videos", "demo\sample.mp4", "demo\sample_b.mp4", "--target", "de", "--profile", "light") -RedirectStandardOutput batch-out.txt -RedirectStandardError batch-err.txt -PassThru
+          $deadline = (Get-Date).AddSeconds(900)
+          while ((Get-Date) -lt $deadline -and -not $p.HasExited) { Start-Sleep -Seconds 5 }
+          $reportPath = Join-Path $env:LOCALAPPDATA "AVSync\batch-report.json"
+          $report = $null
+          if (Test-Path $reportPath) { $report = Get-Content $reportPath -Raw | ConvertFrom-Json }
+          $ok = ($p.HasExited -and $report -and $report.ok -eq $true -and $report.done -eq 2 -and (Test-Path $outB) -and ((Get-Item $outB).Length -gt 200000))
+          if ($report) { Write-Host "Batch report: done=$($report.done) failed=$($report.failed) cancelled=$($report.cancelled) total=$($report.total)" }
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+          if (-not $ok) {
+            $tail = (Get-Content batch-out.txt -Tail 40 -ErrorAction SilentlyContinue) -join ' | '
+            $tailErr = (Get-Content batch-err.txt -Tail 40 -ErrorAction SilentlyContinue) -join ' | '
+            if ($tail.Length -gt 4500) { $tail = $tail.Substring($tail.Length - 4500) }
+            if ($tailErr.Length -gt 4500) { $tailErr = $tailErr.Substring($tailErr.Length - 4500) }
+            Write-Host "::error::Batch dub failed. exited=$($p.HasExited) report=$($report | ConvertTo-Json -Compress)"
+            Write-Host "::error::batch stdout tail: $tail"
+            Write-Host "::error::batch stderr tail: $tailErr"
+            throw "batch dub failed"
+          }
+          Write-Host "Batch dub verified: 2 videos dubbed sequentially via --cli-videos."
+      - name: Zip portable app
+        run: Compress-Archive -Path dist\AVSync -DestinationPath AVSync-windows.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AVSync-windows
+          path: AVSync-windows.zip

@@ -1,0 +1,46 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "avsync"
+version = "0.1.0"
+description = "AI Video Audio Synchronizer — drag in a video in any language, get it back re-dubbed in your language. Free, offline, lightweight, Windows-first."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "AVSync contributors" }]
+
+# Runtime dependencies. All heavy AI libraries are imported lazily inside
+# avsync.engines, so the core (emotion analysis, pipeline logic, tests,
+# dev server) works without them. Models are NOT bundled — the first-run
+# wizard downloads only what the user selects, on the user's PC.
+dependencies = [
+    "numpy>=1.26",
+    "faster-whisper>=1.0.3",
+    "ctranslate2>=4.0",
+    "sentencepiece>=0.1.99",
+    "sherpa-onnx>=1.10.0,<2.0",
+    "kokoro-onnx",
+    "psutil>=5.9.0",
+]
+
+[project.optional-dependencies]
+# Desktop GUI (Edge WebView2 window on Windows — no bundled Chromium).
+gui = ["pywebview>=4.4"]
+# Test / demo helpers. imageio-ffmpeg is a *dev/test only* convenience to get
+# an ffmpeg binary on machines without one; it is never shipped in the app.
+dev = [
+    "pytest>=8.0",
+    "imageio-ffmpeg>=0.5; sys_platform != 'win32'",
+]
+
+[project.scripts]
+avsync = "avsync.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

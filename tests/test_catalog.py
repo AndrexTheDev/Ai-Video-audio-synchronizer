@@ -1,0 +1,94 @@
+"""Catalog, download plan, downloader and budget tests."""
+
+import hashlib
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from avsync import catalog
+from avsync.catalog import DownloadContext, DownloadError
+from avsync.engines import char_budget, length_warning
+
+
+def test_component_ids_unique_and_core_locked():
+    ctx = DownloadContext(target_lang="de", profile="balanced", whisper_model="small")
+    comps = catalog.all_components(ctx)
+    ids = [c.id for c in comps]
+    assert len(ids) == len(set(ids))
+    by_id = {c.id: c for c in comps}
+    # Emotion core is mandatory & built-in; ffmpeg is a locked core download.
+    assert by_id["emotion-core"].locked and by_id["emotion-core"].spec_kind == "bundled"
+    assert by_id["ffmpeg"].locked
+    # Emotion HD is recommended-by-default, Kokoro/Demucs/LLM are opt-in.
+    assert by_id["sensevoice-hd"].default_selected
+    assert not by_id["kokoro-pack"].default_selected
+    assert not by_id["demucs-pack"].default_selected
+    assert not by_id["llm-model"].default_selected
+
+
+def test_german_voices_and_argos_pair_present():
+    ctx = DownloadContext(target_lang="de", profile="balanced", whisper_model="small")
+    ids = {c.id for c in catalog.all_components(ctx)}
+    assert "voice-de_DE-thorsten-medium" in ids
+    assert "voice-de_DE-kerstin-low" in ids
+    assert "argos-en-de" in ids
+    de = catalog.voices_for_lang("de")
+    assert any(v.gender == "female" for v in de)
+    assert any(v.gender == "male" for v in de)
+    assert all(v.asset_name.endswith(".tar.bz2") for v in de if v.engine == "piper")
+
+
+def test_first_run_plan_includes_core_and_llm_dependency():
+    ctx = DownloadContext(target_lang="de", profile="balanced", whisper_model="small")
+    plan = catalog.build_first_run_plan(
+        ctx, {"llm-model", "voice-de_DE-thorsten-medium", "argos-en-de", "sensevoice-hd"}
+    )
+    assert "ffmpeg" in plan["ids"]
+    assert "emotion-core" in plan["ids"]
+    assert "llm-runtime" in plan["ids"]  # pulled in as dependency
+    assert "kokoro-pack" not in plan["ids"]
+    assert plan["total_mb"] > 0
+
+
+def test_download_file_and_checksum(tmp_path):
+    src = tmp_path / "payload.bin"
+    data = b"hello avsync" * 1000
+    src.write_bytes(data)
+    dest = tmp_path / "out" / "payload.bin"
+    digests = []
+    catalog.download_file(src.as_uri(), dest, progress=lambda d, t: digests.append((d, t)))
+    assert dest.read_bytes() == data
+    assert digests and digests[-1][0] == len(data)
+
+    sha = hashlib.sha256(data).hexdigest()
+    dest2 = tmp_path / "out2.bin"
+    catalog.download_file(src.as_uri(), dest2, sha256=sha)
+    with pytest.raises(DownloadError):
+        catalog.download_file(src.as_uri(), tmp_path / "out3.bin", sha256="0" * 64)
+
+
+def test_safe_extract_blocks_path_traversal(tmp_path):
+    evil = tmp_path / "evil.zip"
+    with zipfile.ZipFile(evil, "w") as zf:
+        zf.writestr("../evil.txt", "x")
+    with pytest.raises(DownloadError):
+        catalog.safe_extract(evil, tmp_path / "dest")
+    assert not (tmp_path / "evil.txt").exists()
+
+    good = tmp_path / "good.zip"
+    with zipfile.ZipFile(good, "w") as zf:
+        zf.writestr("folder/hello.txt", "hi")
+    catalog.safe_extract(good, tmp_path / "dest2")
+    assert (tmp_path / "dest2" / "folder" / "hello.txt").read_text() == "hi"
+
+
+def test_char_budget_scales_with_slot_and_emotion():
+    en = char_budget(4.0, "en", 1.0)
+    de = char_budget(4.0, "de", 1.0)
+    fast = char_budget(4.0, "en", 1.1)
+    assert en == 54
+    assert de < en  # German words are longer
+    assert fast > en
+    assert length_warning("x" * 200, en) is not None
+    assert length_warning("short", en) is None

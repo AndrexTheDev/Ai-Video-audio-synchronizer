@@ -1,0 +1,281 @@
+# AVSync implementation notes
+
+How the app in this repo implements `CONCEPT.md`, with the revision-2
+decisions from the product owner:
+
+1. **Emotion analysis is mandatory and always on** (core stage, not an
+   optional pack). The optional SenseVoice HD pack only *improves* labels.
+2. **Optional dependencies are offered at first installation** — the wizard
+   downloads what's selected, each item with size, license and a plain
+   hint/warning. Anything can be added later in the Models tab.
+3. **Hard target: laptop with iGPU + 8 GB DDR4.** CPU-only int8, sequential
+   model loading, auto profile/thread recommendation.
+4. **Extremely user-friendly:** drag & drop, auto language detection,
+   auto speaker→voice matching, editable review screen, cancellable jobs,
+   resumable projects (job.json), self-downloading missing voices.
+
+---
+
+## 1. Architecture
+
+```
+┌──────────────────────── UI (English, dark, vanilla JS) ────────────────────────┐
+│ wizard · create · review & voices · models · settings                          │
+└──────────────▲───────────────────────────────────▲─────────────────────────────┘
+   pywebview (WebView2 window, Windows)      HTTP POST /api/<method> (dev/browser)
+        └──────────────┬───────────────────────────────────┘
+                       ▼
+┌────────────────────────────── Api (api.py) ────────────────────────────────────┐
+│ bootstrap/hardware · downloader control · job threads · segment editing         │
+└──────────────┬───────────────────────────────────▲─────────────────────────────┘
+               ▼                                    │
+┌──────────────────────── Pipeline (pipeline.py) ───┴────────────────────────────┐
+│ Phase 1: extract→ASR→speakers→❤️EMOTION→translate⇒job.json (review)            │
+│ Phase 2: TTS+time-fit→mix/duck→loudnorm→mux⇒video.mp4+.srt                    │
+└──┬───────────┬──────────────┬───────────────┬───────────────┬──────────────────┘
+   ▼           ▼              ▼               ▼               ▼
+ media.py   engines.py    engines.py     emotion.py      timefit.py
+ FFmpeg     ASR/diariz.   translate/TTS  prosody engine  slot fitting
+```
+
+Everything user-specific lives in one app-data dir
+(Windows `%LOCALAPPDATA%\AVSync`, `config.py`): `bin/` (FFmpeg),
+`components/` (packs), `voices/`, `hf-cache/` (Whisper models),
+`jobs/<timestamp>_<name>/job.json` (resumable projects), `config.json`,
+`state.json` (first-run done + installed components).
+
+### Why Python + pywebview (and not Tauri/Electron)?
+
+* All AI runtimes ship as Windows wheels (`faster-whisper`, `sherpa-onnx`,
+  `argostranslate`) — zero native compilation for us or the user.
+* pywebview uses the **Edge WebView2 already on Windows 10/11** — same size
+  argument as Tauri, no bundled Chromium (≈120–250 MB saved vs Electron).
+* The identical Api is served over HTTP (`--dev-server`), which powers the
+  live preview and headless CI. Pipeline logic is GUI-independent.
+
+## 2. Emotion analysis in detail (`emotion.py`)
+
+Mandatory stage between diarization and translation. For every segment:
+
+**Features** (16 kHz mono slice, numpy/stdlib only — no models):
+RMS energy & percentiles, frame-energy IQR, zero-crossing rate, spectral
+centroid (brightness), F0 median / IQR (semitones) / final rise via
+autocorrelation, tremor (frame-energy instability), speaking rate
+(chars/sec), pause before/after, text cues (`? ! …`, caps ratio).
+
+**Classification:** features are z-normalised against the *same speaker's*
+medians (energy ÷7 dB, rate relative, pitch in semitones ÷6, brightness,
+pitch-variation, final-rise…). A transparent scoring table maps them to
+`angry / happy / surprised / fearful / sad / calm / neutral` with
+`intensity` (confidence squash), `arousal` (0–1 activation) and `valence`
+(−1…1). Neutral is the baseline that wins near the speaker's average —
+so the classifier only fires when a line is *unusually* delivered.
+
+**HD fusion:** if the SenseVoice pack is installed, each slice also gets a
+neural tag (parsed from `result.emotion` or rich-text tokens like
+`<|HAPPY|>`), blended 50/50 on arousal/valence with intensity floor 0.65,
+`source="sensevoice+prosody"`. Prosody-only results are `source="prosody"`;
+user overrides in Review are `source="user"`. The UI shows label, intensity
+bar, arousal % and source per line.
+
+**Delivery:** `delivery_for(label, intensity)` →
+speed ×(0.93 sad … 1.10 fearful), gain (±2 dB), pitch (±2 semitones),
+scaled by intensity. Applied in TTS (speed) + a gentle FFmpeg
+`volume`/`asetrate+atempo` pass for real voices; the time-fitter treats the
+delivery speed as its starting point and still guarantees the slot fit.
+
+## 3. Time-fitting (`timefit.py`)
+
+Per segment, with the original slot + up to 0.35 s borrowed from the
+following pause:
+
+1. Synthesize at the emotion speed.
+2. Too short with room to spare and not a fast emotion → try 7% slower.
+3. Too long → raise TTS speed stepwise (×1.08+0.02, max 1.30), max 4 synths.
+4. Still long → `atempo` stretch ≤1.20.
+5. Report remaining overflow as a warning — the Review screen shows ⚠
+   *before* rendering; the character budget given to the translator
+   (§4) prevents most cases upstream.
+
+## 4. Translation budgeting
+
+Before translating, each slot gets a character budget:
+`slot_seconds × 13.5 cps × lang_factor × emotion_speed`
+(German 0.92×, Spanish 1.06×, Chinese 0.55×…). Argos output longer than
+115% of budget is flagged ⚠ in Review. The optional LLM translator
+(Qwen2.5-1.5B via llama.cpp) receives the budget, ±2 neighbour lines,
+speaker and emotion in its prompt (`engines.build_llm_prompt`).
+
+## 5. 8 GB RAM strategy (`hardware.py`, `pipeline.py`)
+
+* Profiles: Light=`base` int8 (145 MB / ~0.7 GB), Balanced=`small`
+  (470 MB / ~1.2 GB), Quality=`medium` (1.5 GB / ~2.4 GB). Recommendation:
+  ≥12 GB & ≥6 cores → Quality; ≥7.5 GB & ≥4 cores → **Balanced (the 8 GB
+  target)**; otherwise Light (tiny model under 2.5 GB RAM).
+* Threads: `min(cores−2, 8)` (leave the OS headroom); engines use ≤4.
+* Stages run **sequentially**; each engine deletes its model and calls
+  `gc.collect()` before the next stage loads.
+* ASR audio is decoded once to an int16 buffer (~115 MB per hour) and
+  sliced in memory for diarization/emotion — no repeated WAV reads.
+* iGPU: detected and displayed, **never required**. Vulkan/DirectML stay
+  off by default (shared memory would starve Windows on 8 GB).
+
+## 6. First-run wizard & catalog (`catalog.py`)
+
+Verified download sources (checked against the GitHub API, 2026-12-26):
+
+| Item | Source |
+|---|---|
+| FFmpeg LGPL (Win) | BtbN/FFmpeg-Builds latest `win64-lgpl` asset (newest release searched at runtime) |
+| Piper voices | k2-fsa/sherpa-onnx releases tag `tts-models` (`vits-piper-<lang>-<name>-medium.tar.bz2`) |
+| SenseVoice int8 | sherpa-onnx releases tag `asr-models`, `…sense-voice-…-int8-2025-09-09.tar.bz2` |
+| Diarization seg. | sherpa-onnx releases tag `speaker-segmentation-models` |
+| Speaker embedding | HF `csukuangfj/sherpa-onnx-3dspeaker-speaker-embedding-models` (CAM++ 16k) |
+| Kokoro int8 | thewh1teagle/kokoro-onnx release `model-files-v1.1` |
+| llama.cpp (Win CPU) | ggml-org/llama.cpp recent releases `bin-win-cpu-x64.zip` |
+| Whisper models | `Systran/faster-whisper-*` via huggingface_hub into app-data cache |
+| Argos pairs | argostranslate package index (auto-pivot via English) |
+
+Downloader: streaming progress, cancellation, `.part` files, optional
+SHA-256, path-traversal-safe extraction, single-folder flattening.
+Bundled-vs-downloaded core items are represented honestly in the UI
+(“Included in the app” vs “Not downloaded” vs locked 🔒).
+
+## 7. GUI/API (`api.py`, `ui/`)
+
+* `Api` methods are the single contract for both transports. Job work runs
+  on daemon threads; the UI polls `get_status` (stage, %, log) every
+  600 ms. All methods return `{"ok": …}` dicts and never raise into JS.
+* Wizard steps: Welcome/hardware → Quality profile → Components (locked
+  core 🔒 + optional with hints) → Dubbing language (voices + translator
+  pair preselected) → Download with per-item progress → Finish.
+* Review: speaker cards with voice dropdowns (auto-matched by median
+  pitch ≥165 Hz female / ≤130 Hz male), editable table (translation,
+  speaker, emotion dropdown + intensity bar + source), fit warnings,
+  SRT export, resumable via Settings → Recent projects.
+* Dev server serves the same UI + `/download` for the rendered file.
+
+## 8. Packaging (`packaging/`, workflows)
+
+* `build_windows.bat` → venv → `pip install -r requirements.txt pyinstaller`
+  → PyInstaller onedir spec (`collect_all` for faster-whisper/ctranslate2/
+  sherpa-onnx/argostranslate/pywebview; UI files as datas; no console).
+* `.github/workflows/build-windows.yml`: tests → PyInstaller →
+  `AVSync-windows.zip` artifact. Unsigned by default (SmartScreen bypass
+  documented) — a code-signing cert is the only optional paid item.
+* FFmpeg note: the app downloads the **LGPL** BtbN build at first start
+  (or uses a system FFmpeg). It never ships the GPL gyan.dev builds.
+
+## 9. Testing
+
+`python -m pytest -q` — 28 tests, no downloads:
+
+* emotion: synthetic loud/fast (→happy/angry, arousal>0.72), quiet/slow
+  monotone (→sad), at-reference (→neutral), short high question
+  (→surprised), HD fusion/parsing, delivery scaling.
+* time-fit: immediate fit, speed-up+stretch, overflow reporting,
+  slow-to-fill, emotion speed as starting point.
+* hardware: the 8 GB/4-core target → Balanced/small; thread caps.
+* catalog/downloader: unique ids, locked core, LLM dependency pull-in,
+  file:// download + checksum, zip-slip blocked, char budgets.
+* pipeline: FakeAsr segmentation, job.json round-trip, **full demo dub**
+  (transcribe→emotion→translate→render→mp4+srt) when ffmpeg exists, and
+  the Api demo project used by the preview.
+
+## 10. Known limitations & roadmap
+
+* **Real-model runs happen on the user's PC.** This repo's CI/dev
+  environment cannot download HF models, so Whisper/SenseVoice/sherpa TTS
+  paths are code-complete but exercised with fakes here. First Windows
+  beta should run the golden set from CONCEPT.md §11.
+* sherpa-onnx embedding-config API differs between versions — the
+  diarizer tries the known constructors and reports a clear error.
+* Kokoro/Demucs engines wrap their pip packages defensively; if the
+  package is absent, Piper/ducking fallbacks keep the app functional.
+* Per-voice Piper licenses: each voice card links its MODEL_CARD; offered
+  defaults are the widely-used permissive sets, but commercial
+  redistribution should re-check the specific voice.
+* Roadmap (next): laughter tags via Supertonic if maintenance resumes,
+  batch queue, optional Vulkan acceleration toggle for iGPUs with ≥16 GB.
+
+### Implemented in v0.2
+
+* **Presets** (`presets.py`): Standard, YouTube, Lecture, Film, Podcast —
+  bundles of loudness/background/translator/subtitle defaults applied from
+  the Create tab (visual hint only; any manual change clears the active chip).
+* **Calibrated speaking rates**: `TimeFitter` reports the synthesised
+  duration before `atempo`; the pipeline aggregates chars/sec per
+  `voice|lang`, the Api persists them into `Settings.calibrated_cps`, and
+  the next transcribe run uses them for translation char budgets
+  (`engines.char_budget(..., base_cps=...)`). Demo/fake renders are excluded.
+* **Studio pack** (`chatterbox-pack`, MIT): in-process when
+  `chatterbox-tts` is importable, otherwise via a sidecar venv
+  (`AVSYNC_CHATTERBOX_PYTHON`) running `chatterbox_sidecar.py`. The
+  pipeline cuts a reference clip from each cloned speaker's longest line;
+  emotion maps to Chatterbox `exaggeration`. Requires CUDA (≥8 GB VRAM);
+  the Models tab says so in plain language and never auto-selects it.
+* CI: tests run on Ubuntu **and** Windows; the build workflow runs on
+  every branch push, builds `AVSync.exe`, and smoke-tests it with
+  `AVSYNC_SMOKE_CHECK=1` (hardware JSON report, no GUI) on the runner.
+
+### Implemented in v0.3 (real-runtime verification)
+
+* **Headless real-engine modes** (`__main__.py`): `--install-voice <id>`
+  runs the exact wizard download path (catalog → extract → flatten) from
+  the CLI, and `--synth-check [voice-id]` synthesizes a test line and
+  verifies audible output (duration + RMS). The Windows CI job now
+  installs a real Piper voice through the packaged exe and synthesizes
+  with the bundled sherpa-onnx runtime — the first end-to-end proof that
+  the real TTS stack works inside the PyInstaller bundle.
+* **Kokoro runtime ships in the app**: `kokoro-onnx` moved into the core
+  requirements + spec `collect_all` (models still download via wizard).
+  Missing optional packages (Kokoro/Demucs) fail with clear messages;
+  Demucs degrades to background ducking with a job warning.
+* **Startup can never block on cosmetics**: CPU/GPU *names* are read
+  from the Windows registry with a thread timeout (no PowerShell/WMI
+  subprocesses at start), after the CI runner showed WMI lookups can
+  stall for minutes.
+* **Packaging startup bug found by CI**: PyInstaller runs `__main__.py`
+  without package context, so its relative imports crashed the exe on
+  launch (`attempted relative import with no known parent package` —
+  caught via an `AVSYNC_TRACE` faulthandler stack dump). All imports in
+  `__main__.py` are absolute now, with a regression test that executes
+  the file as a plain script. sherpa-onnx is pinned `<2.0`: 2.x renamed
+  `generate(rate=)`→`speed=` and rejects Piper models natively
+  ("sampling rate not specified").
+
+### Implemented in v0.4 (full dub in CI)
+
+* **Generic headless installer**: `--install-component <id>` runs any
+  catalog component through the wizard download path and writes
+  `install-component.json` (voice installs keep their own report).
+* **End-to-end CI dub**: the Windows job stages BtbN ffmpeg, Whisper
+  tiny, Argos EN→DE and an English Piper voice through the packaged
+  exe, generates a demo video with *real synthesized English speech*
+  (`scripts/make_demo_video.py` Piper mode; tone-burst fallback when
+  no voice is present), then dubs it headlessly (`--cli-video`):
+  EN speech → Whisper → Argos → German Piper → mux, verified by an
+  ffprobe audio-stream check on the output.
+* **Argos via CTranslate2 directly**: recent `argostranslate` releases
+  drag in torch (via stanza/spacy), which stays out of the bundle. The
+  engine therefore downloads `.argosmodel` zips from the public argospm
+  index itself, extracts them to `app-data/argos/<src>__<dst>`, and runs
+  them with CTranslate2 + SentencePiece; sentence splitting is a light
+  regex instead of stanza SBD. Same pair/pivot semantics as before.
+* **E2E proof achieved** (Windows CI, packaged exe): staging, spoken demo
+  and the `--cli-video` dub all pass, output verified with ffprobe. Three
+  runner-only incompatibilities were found and fixed on the way:
+  argos-net.com 403s the default Python-urllib UA (send `ArgosTranslate`
+  UA, stream with retries); faster-whisper's PyAV decode path breaks with
+  the Windows PyAV wheel (`av.open(metadata_errors=...)` rejected) —
+  bypassed by passing a decoded float32 array; CTranslate2 needs
+  SentencePiece *pieces*, not token ids.
+* **Batch queue** (`batch.py`): sequential multi-video dubbing without
+  the review step — GUI queue panel (`start_batch`/`get_batch_status`/
+  `pick_videos`) and headless `--cli-videos` writing `batch-report.json`.
+  Continue-on-error per item, cancel between items, duplicate outputs
+  deduped with `_2` suffixes, calibrations merged across items. CI
+  proves it by dubbing two videos back to back through the exe.
+* Roadmap (next): laughter tags via Supertonic if maintenance resumes,
+  optional Vulkan acceleration toggle for iGPUs with ≥16 GB, BPE-based
+  Argos packages (currently SentencePiece packages only).

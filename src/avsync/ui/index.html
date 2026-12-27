@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AVSync — AI Video Audio Synchronizer</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <div class="logo">🎬</div>
+    <div>
+      <h1>AVSync</h1>
+      <p>AI Video Audio Synchronizer</p>
+    </div>
+  </div>
+  <div class="top-badges">
+    <span id="hwBadge" class="badge" title="Your hardware">…</span>
+    <span id="ffmpegBadge" class="badge" title="FFmpeg status">…</span>
+    <span id="demoBadge" class="badge demo hidden">DEMO MODE</span>
+  </div>
+  <nav class="tabs">
+    <button data-tab="create" class="tab-btn active">Create</button>
+    <button data-tab="review" class="tab-btn">Review &amp; voices</button>
+    <button data-tab="models" class="tab-btn">Models</button>
+    <button data-tab="settings" class="tab-btn">Settings</button>
+  </nav>
+</header>
+
+<!-- ============ First-run wizard ============ -->
+<div id="wizard" class="wizard hidden">
+  <div class="wizard-card">
+    <div class="wiz-head">
+      <h2 id="wizTitle">Welcome to AVSync</h2>
+      <div class="wiz-steps" id="wizSteps"></div>
+    </div>
+    <div id="wizBody" class="wiz-body"></div>
+    <div class="wiz-foot">
+      <button id="wizBack" class="btn ghost">Back</button>
+      <span id="wizSummary" class="wiz-summary"></span>
+      <button id="wizNext" class="btn primary">Continue</button>
+    </div>
+  </div>
+</div>
+
+<main>
+  <!-- ============ CREATE ============ -->
+  <section id="tab-create" class="tab-page active">
+    <div id="dropzone" class="dropzone">
+      <div class="dz-icon">🎞️</div>
+      <h2>Drop a video here</h2>
+      <p>Any language — AVSync listens, translates, and re-dubs it in your language, keeping the emotion of every line.</p>
+      <button id="pickBtn" class="btn primary">Choose video file</button>
+      <div class="path-row">
+        <input id="videoPath" type="text" placeholder="…or paste a file path here">
+        <button id="probeBtn" class="btn">Load</button>
+      </div>
+      <p id="videoInfo" class="muted"></p>
+      <button id="demoBtn" class="btn ghost hidden">▶ Load demo project (no downloads needed)</button>
+    </div>
+
+    <div class="card">
+      <h3>🚀 Start with a preset</h3>
+      <div id="presetRow" class="preset-row"></div>
+      <p class="muted small" style="margin:8px 0 0">One click sets loudness, background sound, translator &amp; subtitles. Tweak anything afterwards — AVSync remembers your choice.</p>
+    </div>
+
+    <div class="card">
+      <h3>1 · Languages</h3>
+      <div class="grid2">
+        <label>Spoken language in the video
+          <select id="sourceLang"><option value="auto">Auto-detect</option></select>
+        </label>
+        <label>I want the dub in
+          <select id="targetLang"></select>
+        </label>
+      </div>
+      <div class="banner emotion-banner">
+        ❤️ <strong>Emotion analysis is always on.</strong>
+        Every line's loudness, speed, pitch and pauses are measured and *performed* by the new voice — excited, sad, angry, surprised, calm.
+        <span id="emotionHdState"></span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>2 · Quality profile <span class="muted small">(auto-matched to your laptop — fine on 8 GB RAM)</span></h3>
+      <div id="profileCards" class="profile-cards"></div>
+      <p id="hwExplain" class="muted small"></p>
+    </div>
+
+    <div class="card">
+      <h3>3 · Sound &amp; options</h3>
+      <div class="grid2">
+        <label>Background sound
+          <select id="bgMode">
+            <option value="voice_only">Voice only (recommended, lightest)</option>
+            <option value="duck">Keep background, ducked under the voice</option>
+            <option value="music">Keep music &amp; effects (needs Demucs pack)</option>
+          </select>
+        </label>
+        <label>Translator
+          <select id="translatorSel">
+            <option value="argos">Offline fast translator (default)</option>
+            <option value="llm">Context LLM — smarter &amp; emotional, slower (optional pack)</option>
+          </select>
+        </label>
+      </div>
+      <label class="check"><input type="checkbox" id="embedSubs" checked> Embed target-language subtitles and save an .srt sidecar</label>
+      <label class="check"><input type="checkbox" id="diarizationChk" checked> Detect speakers (a matched voice per person)</label>
+      <label class="check"><input type="checkbox" id="emotionHdChk" checked> Emotion HD pack (SenseVoice) when installed — core emotion analysis always runs either way</label>
+    </div>
+
+    <div class="card">
+      <h3>📚 Batch queue <span class="muted small">(several videos, no review step — uses the settings above)</span></h3>
+      <div class="row">
+        <button id="batchPickBtn" class="btn">Choose multiple videos</button>
+        <button id="batchAddCurrentBtn" class="btn">＋ Add video from the box above</button>
+        <button id="batchStartBtn" class="btn primary hidden">▶ Dub batch</button>
+        <button id="batchCancelBtn" class="btn danger hidden">Cancel batch</button>
+      </div>
+      <p class="muted small">Each video is transcribed, translated and dubbed back to back. A failing video is skipped and reported; the rest of the queue continues.</p>
+      <ul id="batchList" class="batch-list"></ul>
+    </div>
+
+    <div class="card actions">
+      <button id="startBtn" class="btn primary big">🎙️ Transcribe &amp; translate</button>
+      <span class="muted small">Step 1 of 2 — you review every line before rendering.</span>
+    </div>
+
+    <div id="jobPanel" class="card hidden">
+      <div class="row-between">
+        <h3 id="jobTitle">Working…</h3>
+        <button id="cancelBtn" class="btn danger">Cancel</button>
+      </div>
+      <div class="stepper" id="stepper"></div>
+      <div class="progress-wrap"><div id="progressBar" class="progress-bar"></div></div>
+      <p id="jobMessage" class="muted"></p>
+      <pre id="jobLog" class="log"></pre>
+    </div>
+  </section>
+
+  <!-- ============ REVIEW ============ -->
+  <section id="tab-review" class="tab-page">
+    <div id="reviewEmpty" class="card empty">
+      <p>No project yet.</p>
+      <button class="btn primary" data-goto="create">Create one</button>
+      <button id="demoBtn2" class="btn ghost hidden">Load demo project</button>
+    </div>
+    <div id="reviewContent" class="hidden">
+      <div class="card">
+        <h3>🎤 Voices per speaker</h3>
+        <div id="speakerVoices" class="speaker-grid"></div>
+        <p class="muted small">Matched automatically by voice pitch. A missing voice downloads itself when you render.</p>
+      </div>
+      <div class="card">
+        <div class="row-between"><h3>✏️ Review the lines</h3><span id="reviewMeta" class="muted small"></span></div>
+        <p class="muted small">Fix translations, speaker or emotion if anything sounds off. ⚠ = the line is longer than its time slot and rendering will speed it up. Click “Render” — AVSync fits every line to its slot automatically.</p>
+        <div class="table-wrap">
+          <table id="segTable">
+            <thead><tr><th>#</th><th>Time</th><th>Speaker</th><th>Original</th><th>Translation (editable)</th><th>Emotion</th><th>Fit</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="card actions">
+        <button id="renderBtn" class="btn primary big">🎬 Render dubbed video</button>
+        <button id="exportSrtBtn" class="btn">Export .srt</button>
+        <button id="openFolderBtn" class="btn ghost">Open output folder</button>
+        <span id="renderResult" class="muted"></span>
+      </div>
+      <div id="renderPanel" class="card hidden">
+        <div class="row-between"><h3>Rendering…</h3><button id="renderCancelBtn" class="btn danger">Cancel</button></div>
+        <div class="progress-wrap"><div id="renderProgressBar" class="progress-bar"></div></div>
+        <p id="renderMessage" class="muted"></p>
+        <pre id="renderLog" class="log"></pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ MODELS ============ -->
+  <section id="tab-models" class="tab-page">
+    <div class="card">
+      <h3>🧩 Components &amp; models</h3>
+      <p class="muted small">Everything is downloaded once — at first start (the wizard explains each piece) or here anytime. After that AVSync works 100% offline. Disk used by AVSync: <strong id="diskUsage">–</strong></p>
+      <div id="componentGroups"></div>
+    </div>
+  </section>
+
+  <!-- ============ SETTINGS ============ -->
+  <section id="tab-settings" class="tab-page">
+    <div class="card">
+      <h3>Settings</h3>
+      <div class="grid2">
+        <label>CPU threads for AI (0 = auto, recommended for 8 GB laptops)
+          <input id="setThreads" type="number" min="0" max="32" step="1">
+        </label>
+        <label>Output loudness
+          <select id="setLoudness">
+            <option value="-14">−14 LUFS (YouTube)</option>
+            <option value="-16">−16 LUFS (balanced, default)</option>
+            <option value="-23">−23 LUFS (TV broadcast)</option>
+          </select>
+        </label>
+      </div>
+      <button id="saveSettingsBtn" class="btn primary">Save settings</button>
+      <button id="resetWizardBtn" class="btn ghost">Re-run first-start wizard</button>
+      <p id="calibrationInfo" class="muted small" style="margin-top:14px"></p>
+    </div>
+    <div class="card">
+      <h3>Recent projects</h3>
+      <div id="recentJobs"><p class="muted small">None yet.</p></div>
+    </div>
+    <div class="card">
+      <h3>Licenses (everything optional is free)</h3>
+      <p class="muted small">
+        Core: Tauri-free Python app · FFmpeg (LGPL build) · faster-whisper/Whisper (MIT) · sherpa-onnx (Apache-2.0) · Silero VAD (MIT).
+        Translation: Argos Translate (MIT/CC0) with OPUS-MT models (CC-BY). Optional: Kokoro (Apache-2.0) · Demucs (MIT) · Qwen2.5 via llama.cpp (Apache-2.0/MIT) · SenseVoice (see upstream model card).
+        Piper voices carry per-voice licenses in their bundled MODEL_CARD files — the Models tab shows them before you download.
+      </p>
+    </div>
+  </section>
+</main>
+
+<div id="toast" class="toast hidden"></div>
+<script src="app.js"></script>
+</body>
+</html>

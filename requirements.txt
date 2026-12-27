@@ -1,0 +1,13 @@
+# Runtime dependencies for the Windows build (see packaging/build_windows.ps1).
+# Models and voice packs are downloaded by the first-run wizard on the user's
+# machine — they are intentionally NOT part of this list.
+numpy>=1.26
+faster-whisper>=1.0.3
+ctranslate2>=4.0
+sentencepiece>=0.1.99
+sherpa-onnx>=1.10.0,<2.0
+# Kokoro voices are an optional wizard pack (Kokoro engine); the small
+# runtime ships in the app, models download on first use.
+kokoro-onnx
+psutil>=5.9.0
+pywebview>=4.4
