@@ -313,6 +313,10 @@ jobs:
             if (-not $ok) {
               try { $errVal = ($report | ConvertFrom-Json).error } catch { $errVal = "(unparsable report)" }
               Write-Host "::error::Demucs pack install failed: $errVal"
+              try {
+                $traceVal = ($report | ConvertFrom-Json).traceback
+                if ($traceVal) { Write-Host "::error::Demucs traceback: $traceVal" }
+              } catch {}
             }
           } else {
             Write-Host "::error::Demucs pack install produced no report. exited=$($p.HasExited)"

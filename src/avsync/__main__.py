@@ -171,9 +171,15 @@ def _install_component_headless(comp, ctx, report_name: str, report_fields: dict
 
     report_path = config.app_data_dir() / report_name
 
-    def _write_report(ok: bool, error: str = "") -> None:
+    def _write_report(ok: bool, error: str = "", exc: Exception | None = None) -> None:
         files = sorted(p.name for p in files_dir.glob("*")) if files_dir and files_dir.exists() else []
         _report = {**report_fields, "ok": ok, "error": error, "files": files}
+        if exc is not None:
+            import traceback
+
+            _report["traceback"] = "".join(
+                traceback.format_exception(type(exc), exc, exc.__traceback__)
+            )
         report_path.parent.mkdir(parents=True, exist_ok=True)
         report_path.write_text(json.dumps(_report, indent=2), encoding="utf-8")
         print(json.dumps(_report, indent=2))
@@ -194,7 +200,7 @@ def _install_component_headless(comp, ctx, report_name: str, report_fields: dict
     except Exception as exc:
         msg = f"{type(exc).__name__}: {exc}"
         print(f"\nInstall failed for {comp.id}: {msg}", file=sys.stderr)
-        _write_report(False, msg)
+        _write_report(False, msg, exc)
         return 1
     config.mark_component_installed(comp.id, path)
     print(f"\nComponent {comp.id} installed to {path or files_dir}")
