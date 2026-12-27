@@ -26,6 +26,23 @@ jobs:
           python -m pip install -r requirements.txt pyinstaller pytest
       - name: Run tests (fake engines, no model downloads)
         run: python -m pytest -q
+      - name: Audit shipped Piper model cards (opt-in)
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[license-audit]')
+        shell: pwsh
+        timeout-minutes: 35
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP "voice-license-audit.json"
+          python scripts\audit_voice_licenses.py --output $report
+          if ($LASTEXITCODE -ne 0) { throw "Piper model-card audit failed" }
+          # Keep the complete evidence in check-run annotations. Base64 avoids
+          # workflow-command escaping and the cards contain no user data.
+          $bytes = [Text.Encoding]::UTF8.GetBytes((Get-Content $report -Raw))
+          $encoded = [Convert]::ToBase64String($bytes)
+          for ($offset = 0; $offset -lt $encoded.Length; $offset += 12000) {
+            $part = $encoded.Substring($offset, [Math]::Min(12000, $encoded.Length - $offset))
+            $number = [Math]::Floor($offset / 12000) + 1
+            Write-Host "::notice title=Piper model-card audit part $number::$part"
+          }
       - name: Build with PyInstaller
         shell: pwsh
         run: |
