@@ -103,8 +103,9 @@ def test_duplicate_outputs_are_deduped():
     runner, items, _ = _runner(["/v/a.mp4", "/v/a.mp4"])
     runner.run()
     assert [i.status for i in items] == ["done", "done"]
-    assert items[0].output_path == "/out/a_de_dubbed.mp4"
-    assert items[1].output_path == "/out/a_de_dubbed_2.mp4"
+    # Path() normalizes separators on Windows; compare posix-style.
+    outs = [i.output_path.replace("\\", "/") for i in items]
+    assert outs == ["/out/a_de_dubbed.mp4", "/out/a_de_dubbed_2.mp4"]
 
 
 def test_empty_batch_is_noop():
