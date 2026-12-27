@@ -54,6 +54,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--synth-check", metavar="VOICE_ID", nargs="?", const="",
                         help="synthesize a test line with an installed voice and verify audible output, then exit")
     parser.add_argument("--cli-video", metavar="VIDEO", help="transcribe + render a video headlessly")
+    parser.add_argument("--cli-videos", nargs="+", metavar="VIDEO",
+                        help="batch: transcribe + render several videos headlessly (no review)")
     parser.add_argument("--target", default="de", help="target language code (CLI mode)")
     parser.add_argument("--source", default="auto", help="source language or 'auto' (CLI mode)")
     parser.add_argument("--out", default="", help="output video path (CLI mode)")
@@ -105,6 +107,9 @@ def main(argv: list[str] | None = None) -> int:
         rec = recommend_for(hw.ram_total_mb, hw.cpu_cores_logical)
         print(json.dumps({"hardware": hw.to_dict(), "recommendation": rec.to_dict()}, indent=2))
         return 0
+
+    if args.cli_videos:
+        return _run_cli_batch(args, demo)
 
     if args.cli_video:
         return _run_cli(args, demo)
@@ -286,15 +291,14 @@ def _run_synth_check(voice_id: str) -> int:
     return 0 if report["ok"] else 1
 
 
-def _run_cli(args, demo: bool) -> int:
-    from avsync.api import Api
-    from avsync.pipeline import Pipeline, PipelineCancelled, default_output_path
+def _cli_cfg(args, demo: bool, settings, video_path: str, output_path: str = ""):
+    """JobConfig for headless CLI runs (single video and batch share this)."""
+    from avsync.pipeline import default_output_path
     from avsync.segments import JobConfig
 
-    settings = Api(demo_mode=demo).settings
-    cfg = JobConfig(
-        video_path=args.cli_video,
-        output_path=args.out or default_output_path(args.cli_video, args.target),
+    return JobConfig(
+        video_path=video_path,
+        output_path=output_path or default_output_path(video_path, args.target),
         source_lang=args.source,
         target_lang=args.target,
         profile=args.profile,
@@ -307,7 +311,16 @@ def _run_cli(args, demo: bool) -> int:
         loudness_lufs=settings.loudness_lufs,
         whisper_model=settings.whisper_model,
         demo_mode=demo,
+        calibrated_cps=dict(settings.calibrated_cps or {}),
     )
+
+
+def _run_cli(args, demo: bool) -> int:
+    from avsync.api import Api
+    from avsync.pipeline import Pipeline, PipelineCancelled
+
+    settings = Api(demo_mode=demo).settings
+    cfg = _cli_cfg(args, demo, settings, args.cli_video, args.out)
 
     def progress(stage: str, frac: float, msg: str) -> None:
         print(f"[{stage}] {frac * 100:5.1f}%  {msg}", flush=True)
@@ -333,6 +346,68 @@ def _run_cli(args, demo: bool) -> int:
         traceback.print_exc()  # full TB on stderr: CI diagnosis depends on it
         print(f"\nFailed: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
+
+
+def _run_cli_batch(args, demo: bool) -> int:
+    """--cli-videos: dub several videos sequentially (no review step).
+
+    Writes batch-report.json next to the other headless reports and exits
+    0 (all done), 1 (some failed) or 130 (cancelled).
+    """
+    from avsync import config as _config
+    from avsync.api import Api
+    from avsync.batch import BatchItem, BatchRunner
+    from avsync.pipeline import Pipeline
+
+    if args.out:
+        print("Warning: --out is ignored in batch mode; each video gets its "
+              "default output name.", file=sys.stderr)
+    settings = Api(demo_mode=demo).settings
+    items = [BatchItem(video_path=p) for p in args.cli_videos]
+    total = len(items)
+    positions = {id(it): i + 1 for i, it in enumerate(items)}
+
+    def progress(stage: str, frac: float, msg: str) -> None:
+        print(f"[{stage}] {frac * 100:5.1f}%  {msg}", flush=True)
+
+    def on_update(item: BatchItem) -> None:
+        extra = item.detail or item.error
+        suffix = f" — {extra}" if extra else ""
+        print(f"[batch] {positions[id(item)]}/{total} {item.name}: {item.status}{suffix}",
+              flush=True)
+
+    runner = BatchRunner(
+        items,
+        make_cfg=lambda item: _cli_cfg(args, demo, settings, item.video_path),
+        make_pipeline=lambda: Pipeline(progress=progress, log=lambda m: None),
+        on_update=on_update,
+    )
+    runner.run()
+
+    if runner.calibrations:
+        settings.calibrated_cps = {**(settings.calibrated_cps or {}), **runner.calibrations}
+        _config.save_settings(settings)
+
+    report = {
+        "ok": runner.ok,
+        "total": total,
+        "done": runner.count("done"),
+        "failed": runner.count("failed"),
+        "cancelled": runner.count("cancelled"),
+        "items": [it.to_dict() for it in items],
+    }
+    report_path = _config.app_data_dir() / "batch-report.json"
+    try:
+        report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    except Exception as exc:
+        print(f"Warning: could not write batch report: {exc}", file=sys.stderr)
+
+    print(f"\nBatch finished: {report['done']}/{total} dubbed, "
+          f"{report['failed']} failed, {report['cancelled']} cancelled. "
+          f"Report: {report_path}", flush=True)
+    if report["cancelled"]:
+        return 130
+    return 0 if runner.ok else 1
 
 
 if __name__ == "__main__":

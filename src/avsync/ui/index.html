@@ -112,6 +112,18 @@
       <label class="check"><input type="checkbox" id="emotionHdChk" checked> Emotion HD pack (SenseVoice) when installed — core emotion analysis always runs either way</label>
     </div>
 
+    <div class="card">
+      <h3>📚 Batch queue <span class="muted small">(several videos, no review step — uses the settings above)</span></h3>
+      <div class="row">
+        <button id="batchPickBtn" class="btn">Choose multiple videos</button>
+        <button id="batchAddCurrentBtn" class="btn">＋ Add video from the box above</button>
+        <button id="batchStartBtn" class="btn primary hidden">▶ Dub batch</button>
+        <button id="batchCancelBtn" class="btn danger hidden">Cancel batch</button>
+      </div>
+      <p class="muted small">Each video is transcribed, translated and dubbed back to back. A failing video is skipped and reported; the rest of the queue continues.</p>
+      <ul id="batchList" class="batch-list"></ul>
+    </div>
+
     <div class="card actions">
       <button id="startBtn" class="btn primary big">🎙️ Transcribe &amp; translate</button>
       <span class="muted small">Step 1 of 2 — you review every line before rendering.</span>

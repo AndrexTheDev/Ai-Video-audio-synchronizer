@@ -324,6 +324,36 @@ jobs:
           if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
           if (-not $ok) { throw "end-to-end dub failed" }
           Write-Host "End-to-end dub verified: EN speech -> DE dubbed video with audio track."
+      - name: Dub two videos via batch CLI (queue proof)
+        shell: pwsh
+        timeout-minutes: 18
+        run: |
+          # Batch mode: two videos back to back through --cli-videos.
+          # sample_b is a copy of the spoken demo (different stem -> its
+          # own default output name). Components staged earlier are reused.
+          Copy-Item demo\sample.mp4 demo\sample_b.mp4 -Force
+          $outB = "demo\sample_b_de_dubbed.mp4"
+          if (Test-Path $outB) { Remove-Item $outB -Force }
+          $p = Start-Process -FilePath "dist\AVSync\AVSync.exe" -ArgumentList @("--cli-videos", "demo\sample.mp4", "demo\sample_b.mp4", "--target", "de", "--profile", "light") -RedirectStandardOutput batch-out.txt -RedirectStandardError batch-err.txt -PassThru
+          $deadline = (Get-Date).AddSeconds(900)
+          while ((Get-Date) -lt $deadline -and -not $p.HasExited) { Start-Sleep -Seconds 5 }
+          $reportPath = Join-Path $env:LOCALAPPDATA "AVSync\batch-report.json"
+          $report = $null
+          if (Test-Path $reportPath) { $report = Get-Content $reportPath -Raw | ConvertFrom-Json }
+          $ok = ($p.HasExited -and $report -and $report.ok -eq $true -and $report.done -eq 2 -and (Test-Path $outB) -and ((Get-Item $outB).Length -gt 200000))
+          if ($report) { Write-Host "Batch report: done=$($report.done) failed=$($report.failed) cancelled=$($report.cancelled) total=$($report.total)" }
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+          if (-not $ok) {
+            $tail = (Get-Content batch-out.txt -Tail 40 -ErrorAction SilentlyContinue) -join ' | '
+            $tailErr = (Get-Content batch-err.txt -Tail 40 -ErrorAction SilentlyContinue) -join ' | '
+            if ($tail.Length -gt 4500) { $tail = $tail.Substring($tail.Length - 4500) }
+            if ($tailErr.Length -gt 4500) { $tailErr = $tailErr.Substring($tailErr.Length - 4500) }
+            Write-Host "::error::Batch dub failed. exited=$($p.HasExited) report=$($report | ConvertTo-Json -Compress)"
+            Write-Host "::error::batch stdout tail: $tail"
+            Write-Host "::error::batch stderr tail: $tailErr"
+            throw "batch dub failed"
+          }
+          Write-Host "Batch dub verified: 2 videos dubbed sequentially via --cli-videos."
       - name: Zip portable app
         run: Compress-Archive -Path dist\AVSync -DestinationPath AVSync-windows.zip
       - uses: actions/upload-artifact@v4

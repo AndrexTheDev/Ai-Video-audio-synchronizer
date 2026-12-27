@@ -270,6 +270,12 @@ Bundled-vs-downloaded core items are represented honestly in the UI
   the Windows PyAV wheel (`av.open(metadata_errors=...)` rejected) —
   bypassed by passing a decoded float32 array; CTranslate2 needs
   SentencePiece *pieces*, not token ids.
-* Roadmap (next): batch queue (multiple videos per run), laughter tags
-  via Supertonic if maintenance resumes, optional Vulkan acceleration
-  toggle for iGPUs with ≥16 GB.
+* **Batch queue** (`batch.py`): sequential multi-video dubbing without
+  the review step — GUI queue panel (`start_batch`/`get_batch_status`/
+  `pick_videos`) and headless `--cli-videos` writing `batch-report.json`.
+  Continue-on-error per item, cancel between items, duplicate outputs
+  deduped with `_2` suffixes, calibrations merged across items. CI
+  proves it by dubbing two videos back to back through the exe.
+* Roadmap (next): laughter tags via Supertonic if maintenance resumes,
+  optional Vulkan acceleration toggle for iGPUs with ≥16 GB, BPE-based
+  Argos packages (currently SentencePiece packages only).

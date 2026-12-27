@@ -16,6 +16,7 @@ import traceback
 from pathlib import Path
 
 from . import catalog, config, media, presets
+from .batch import BatchItem, BatchRunner
 from .engines import DEMO_LINES_EN, DEMO_TRANSLATIONS, normalize_lang
 from .hardware import PROFILE_INFO, detect_hardware, recommend_for
 from .pipeline import Pipeline, PipelineCancelled, default_output_path
@@ -50,6 +51,8 @@ class Api:
             "log": [], "error": "", "phase": "", "output_path": "",
         }
         self._downloads: dict = {"running": False, "items": {}, "results": None}
+        self._batch_items: list[dict] = []
+        self._batch_running = False
         self.current_job: JobData | None = None
         self.window = None  # pywebview window, set by the GUI launcher
 
@@ -280,6 +283,23 @@ class Api:
         except Exception as exc:
             return _err(exc)
 
+    def pick_videos(self) -> dict:
+        """Multi-file picker for the batch queue (empty list in browser mode)."""
+        try:
+            if self.window is not None:
+                import webview
+
+                result = self.window.create_file_dialog(
+                    webview.OPEN_DIALOG,
+                    allow_multiple=True,
+                    file_types=("Video files (*.mp4;*.mkv;*.mov;*.webm;*.avi;*.mpg;*.mpeg;*.ts)",),
+                )
+                paths = [str(p) for p in (result or []) if p]
+                return {"ok": True, "paths": paths}
+            return {"ok": True, "paths": []}
+        except Exception as exc:
+            return _err(exc)
+
     def probe_video(self, path: str) -> dict:
         try:
             info = media.probe_info(path)
@@ -397,6 +417,82 @@ class Api:
     def cancel_job(self) -> dict:
         self._cancel.set()
         return {"ok": True}
+
+    # ------------------------------------------------------------------
+    # batch queue (several videos, no review step)
+    # ------------------------------------------------------------------
+    def start_batch(self, video_paths: list | None = None, config_patch: dict | None = None) -> dict:
+        try:
+            if self._status.get("running"):
+                return {"ok": False, "error": "A job is already running."}
+            paths = [str(p) for p in (video_paths or []) if str(p).strip()]
+            if not paths:
+                return {"ok": False, "error": "No videos selected for the batch."}
+            patch = dict(config_patch or {})
+            items = [BatchItem(video_path=p) for p in paths]
+            self._cancel = threading.Event()
+            self._batch_running = True
+            self._batch_items = [it.to_dict() for it in items]
+            self._status.update({"running": True, "stage": "batch", "progress": 0.0,
+                                 "phase": "batch", "error": "",
+                                 "message": f"Batch: 0/{len(items)} done", "output_path": ""})
+
+            def _on_update(item: BatchItem) -> None:
+                self._batch_items = [it.to_dict() for it in items]
+                done = sum(1 for it in items if it.status == "done")
+                self._status["message"] = (
+                    f"Batch: {done}/{len(items)} done — {item.name}: {item.status}"
+                )
+                if item.status in ("done", "failed", "cancelled"):
+                    suffix = f" ({item.error})" if item.error else ""
+                    self._push_log(f"Batch item {item.name}: {item.status}{suffix}")
+
+            def _run() -> None:
+                runner = BatchRunner(
+                    items,
+                    make_cfg=lambda it: self._build_config(
+                        {**patch, "video_path": it.video_path, "output_path": ""}
+                    ),
+                    make_pipeline=lambda: Pipeline(
+                        progress=self._on_progress, log=self._push_log,
+                        cancel=self._cancel, hardware=self._hardware,
+                    ),
+                    cancel=self._cancel,
+                    on_update=_on_update,
+                )
+                try:
+                    runner.run()
+                except Exception as exc:  # per-item errors are already caught
+                    traceback.print_exc()
+                    self._push_log(f"ERROR: {exc}")
+                finally:
+                    if runner.calibrations:
+                        merged = dict(self.settings.calibrated_cps or {})
+                        merged.update(runner.calibrations)
+                        self.settings.calibrated_cps = merged
+                        config.save_settings(self.settings)
+                    self._batch_running = False
+                    self._batch_items = [it.to_dict() for it in items]
+                    done, failed, cancelled = (runner.count("done"), runner.count("failed"),
+                                               runner.count("cancelled"))
+                    stage = "done" if failed == 0 and cancelled == 0 else (
+                        "cancelled" if cancelled else "error")
+                    self._status.update({
+                        "running": False, "stage": stage, "progress": 1.0,
+                        "message": f"Batch finished: {done} done, {failed} failed, "
+                                   f"{cancelled} cancelled.",
+                    })
+
+            self._thread = threading.Thread(target=_run, daemon=True)
+            self._thread.start()
+            return {"ok": True, "items": len(items)}
+        except Exception as exc:
+            self._batch_running = False
+            return _err(exc)
+
+    def get_batch_status(self) -> dict:
+        return {"ok": True, "running": self._batch_running,
+                "items": [dict(it) for it in self._batch_items]}
 
     # ------------------------------------------------------------------
     # review / editing

@@ -304,11 +304,8 @@ dz.addEventListener("drop", async (e) => {
 });
 ["dragover", "drop"].forEach((ev) => window.addEventListener(ev, (e) => e.preventDefault()));
 
-$("#startBtn").addEventListener("click", async () => {
-  const path = $("#videoPath").value.trim();
-  if (!path) { toast("Drop a video first — anything you like, in any language.", true); return; }
-  const patch = {
-    video_path: path,
+function currentConfigPatch() {
+  return {
     source_lang: $("#sourceLang").value,
     target_lang: $("#targetLang").value,
     profile: selectedProfile,
@@ -318,6 +315,12 @@ $("#startBtn").addEventListener("click", async () => {
     diarization: $("#diarizationChk").checked,
     emotion_hd: $("#emotionHdChk").checked,
   };
+}
+
+$("#startBtn").addEventListener("click", async () => {
+  const path = $("#videoPath").value.trim();
+  if (!path) { toast("Drop a video first — anything you like, in any language.", true); return; }
+  const patch = { video_path: path, ...currentConfigPatch() };
   callApi("save_settings", { patch: { target_lang: patch.target_lang, profile: patch.profile, background_mode: patch.background_mode, translator: patch.translator, embed_subtitles: patch.embed_subtitles, diarization: patch.diarization, emotion_hd: patch.emotion_hd, source_lang: patch.source_lang } },
     [{ target_lang: patch.target_lang, profile: patch.profile, background_mode: patch.background_mode, translator: patch.translator, embed_subtitles: patch.embed_subtitles, diarization: patch.diarization, emotion_hd: patch.emotion_hd, source_lang: patch.source_lang }]);
   $("#jobPanel").classList.remove("hidden");
@@ -335,6 +338,94 @@ $("#startBtn").addEventListener("click", async () => {
 });
 $("#cancelBtn").addEventListener("click", async () => { await callApi("cancel_job"); });
 $("#renderCancelBtn").addEventListener("click", async () => { await callApi("cancel_job"); });
+
+// ---------------------------------------------------------------------------
+// Batch queue: several videos dubbed back to back (no review step).
+// ---------------------------------------------------------------------------
+let batchPaths = [];
+const batchStatuses = {}; // path -> queued|running|done|failed|cancelled
+let batchTimer = null;
+
+function renderBatchList() {
+  const ul = $("#batchList");
+  ul.innerHTML = "";
+  batchPaths.forEach((p) => {
+    const li = document.createElement("li");
+    const name = document.createElement("span");
+    name.className = "batch-name";
+    name.textContent = "🎞️ " + (p.split(/[\\/]/).pop() || p);
+    name.title = p;
+    const chip = document.createElement("span");
+    const st = batchStatuses[p] || "queued";
+    chip.className = "batch-chip st-" + st;
+    chip.textContent = st;
+    li.append(name, chip);
+    ul.appendChild(li);
+  });
+  $("#batchStartBtn").classList.toggle("hidden", batchPaths.length === 0 || !!batchTimer);
+}
+
+function addToBatch(paths) {
+  let added = 0;
+  (paths || []).forEach((p) => {
+    if (p && !batchPaths.includes(p)) { batchPaths.push(p); added++; }
+  });
+  if (added) renderBatchList();
+  return added;
+}
+
+$("#batchPickBtn").addEventListener("click", async () => {
+  const r = await callApi("pick_videos");
+  const added = addToBatch(r && r.paths);
+  if (!added && (!r || !r.paths || !r.paths.length)) {
+    toast("No file dialog in browser mode — load a video in the box above and use “＋ Add video…”.");
+  }
+});
+
+$("#batchAddCurrentBtn").addEventListener("click", () => {
+  const path = $("#videoPath").value.trim();
+  if (!path) { toast("Paste or choose a video path in the box above first.", true); return; }
+  if (!addToBatch([path])) toast("That video is already in the batch queue.");
+});
+
+function stopBatchPolling() {
+  if (batchTimer) { clearInterval(batchTimer); batchTimer = null; }
+}
+
+async function pollBatch() {
+  const r = await callApi("get_batch_status");
+  if (!r.ok) return;
+  (r.items || []).forEach((it) => { batchStatuses[it.video_path] = it.status; });
+  renderBatchList();
+  if (!r.running) {
+    stopBatchPolling();
+    $("#batchCancelBtn").classList.add("hidden");
+    const items = r.items || [];
+    const done = items.filter((i) => i.status === "done").length;
+    const failed = items.filter((i) => i.status === "failed").length;
+    const cancelled = items.filter((i) => i.status === "cancelled").length;
+    renderBatchList();
+    if (cancelled) toast(`Batch cancelled — ${done} dubbed, ${cancelled} skipped.`);
+    else if (failed) toast(`Batch finished: ${done} dubbed, ${failed} failed (see list).`, true);
+    else toast(`Batch finished: ${done} video(s) dubbed.`);
+  }
+}
+
+$("#batchStartBtn").addEventListener("click", async () => {
+  if (!batchPaths.length || batchTimer) return;
+  const patch = currentConfigPatch();
+  callApi("save_settings", { patch }, [patch]);
+  Object.keys(batchStatuses).forEach((k) => delete batchStatuses[k]);
+  const r = await callApi("start_batch", { video_paths: batchPaths, config_patch: patch },
+    [batchPaths, patch]);
+  if (!r.ok) { toast(r.error || "Could not start the batch.", true); return; }
+  $("#batchCancelBtn").classList.remove("hidden");
+  $("#batchStartBtn").classList.add("hidden");
+  batchTimer = setInterval(pollBatch, 800);
+  pollBatch();
+});
+
+$("#batchCancelBtn").addEventListener("click", async () => { await callApi("cancel_job"); });
 
 async function loadDemo() {
   const r = await callApi("load_demo_project");

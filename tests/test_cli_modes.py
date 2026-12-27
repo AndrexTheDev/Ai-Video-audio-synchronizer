@@ -40,6 +40,16 @@ def home(tmp_path, monkeypatch):
     return tmp_path
 
 
+def test_cli_batch_missing_files_fails_per_item_and_reports(home):
+    code = cli.main(["--demo", "--cli-videos", "nope-a.mp4", "nope-b.mp4"])
+    assert code == 1
+    report = json.loads((home / "batch-report.json").read_text(encoding="utf-8"))
+    assert report["total"] == 2 and report["failed"] == 2 and report["done"] == 0
+    assert report["ok"] is False
+    assert [i["status"] for i in report["items"]] == ["failed", "failed"]
+    assert all(i["error"] for i in report["items"])
+
+
 def test_synth_check_without_voice_fails_cleanly(home):
     code = cli.main(["--synth-check", "de_DE-thorsten-medium"])
     assert code == 1

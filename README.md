@@ -136,6 +136,23 @@ a canned EN→DE project with two speakers and eight emotional lines. Press
 **Render** to hear time-fitting and mixing work end-to-end with zero downloads
 (fake voices are speech-like tones — real voices come from the wizard packs).
 
+## What's new in v0.4
+
+* **Full dub proven end-to-end in CI** — the Windows build now stages real
+  ffmpeg, Whisper, Argos and Piper voices *through the packaged exe*,
+  generates a demo video with real synthesized English speech, and dubs it
+  headlessly (English speech → Whisper → Argos → German Piper → mux),
+  verifying an audio stream in the output. The whole real pipeline runs
+  inside the shipped app — no fakes anywhere in the proof.
+* **Leaner translation engine** — Argos models now run directly on
+  CTranslate2 (downloaded from the public argospm index), dropping the
+  `argostranslate`/torch dependency tree from the bundle entirely.
+* **Batch queue** — dub several videos back to back without the review
+  step (GUI queue panel, or headless `--cli-videos a.mp4 b.mp4` with a
+  `batch-report.json`). A failing video is skipped and reported; the
+  rest of the queue continues. The Windows CI proves it with two real
+  dubs in sequence.
+
 ## What's new in v0.3
 
 * **Real voices, proven by CI** — the Windows build now smoke-tests the
@@ -166,10 +183,10 @@ a canned EN→DE project with two speakers and eight emotional lines. Press
 
 ## Status
 
-v0.4 — complete pipeline + UI + wizard + packaging. 64 unit tests run on
+v0.4 — complete pipeline + UI + wizard + packaging. 72 unit tests run on
 Ubuntu and Windows; the Windows CI job additionally proves the *real*
 dub path inside the packaged exe (ffmpeg + Whisper + Argos + Piper,
 see above). Models/voices still download on the user's PC at first start
 (by design — keeps the installer tiny and works offline after). See
 `docs/IMPLEMENTATION.md` for the honest list of remaining polish items
-(Kokoro/Demucs engine hardening, per-voice license review, batch queue).
+(Kokoro/Demucs engine hardening, per-voice license review).
