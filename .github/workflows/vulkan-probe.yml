@@ -39,6 +39,8 @@ jobs:
           ADAPTER: ${{ inputs.adapter }}
           REQUIRE_HARDWARE: ${{ inputs.require_hardware }}
         run: |
+          if ([string]::IsNullOrWhiteSpace($env:ADAPTER)) { $env:ADAPTER = "0" }
+          if ([string]::IsNullOrWhiteSpace($env:REQUIRE_HARDWARE)) { $env:REQUIRE_HARDWARE = "false" }
           $probeArgs = @("--adapter", $env:ADAPTER, "--report", "vulkan-probe.json")
           if ($env:REQUIRE_HARDWARE -eq "true") { $probeArgs += "--require-hardware" }
           $probeOutput = "vulkan-probe-output.txt"
