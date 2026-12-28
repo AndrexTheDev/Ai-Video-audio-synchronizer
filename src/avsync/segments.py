@@ -195,8 +195,13 @@ class JobData:
 
     @classmethod
     def load(cls, job_dir: str | Path) -> "JobData":
-        path = Path(job_dir) / "job.json"
-        return cls.from_dict(json.loads(path.read_text(encoding="utf-8")))
+        job_dir = Path(job_dir)
+        path = job_dir / "job.json"
+        job = cls.from_dict(json.loads(path.read_text(encoding="utf-8")))
+        # The folder being opened is authoritative. A saved absolute path can
+        # be stale after moving a project or changing the app-data location.
+        job.workdir = str(job_dir)
+        return job
 
     def speaker_by_id(self, speaker_id: str) -> SpeakerInfo | None:
         for sp in self.speakers:

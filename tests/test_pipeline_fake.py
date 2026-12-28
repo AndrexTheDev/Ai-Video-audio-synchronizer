@@ -4,6 +4,7 @@ Uses real FFmpeg (system or imageio-ffmpeg in dev/CI) to build a tiny
 synthetic video, then runs transcribe -> emotion -> translate -> render.
 """
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -68,6 +69,19 @@ def test_job_json_roundtrip(tmp_path):
     assert loaded.segments[0].target_text == "Hallo"
     assert loaded.speakers[0].voice_id == "demo-male"
     assert loaded.config.target_lang == "de"
+
+
+def test_job_load_uses_actual_project_folder(tmp_path):
+    job_dir = tmp_path / "jobs" / "moved-project"
+    job_dir.mkdir(parents=True)
+    (job_dir / "job.json").write_text(json.dumps({
+        "config": {"video_path": "x.mp4"},
+        "workdir": "/old/location",
+    }), encoding="utf-8")
+
+    loaded = JobData.load(job_dir)
+
+    assert loaded.workdir == str(job_dir)
 
 
 @pytest.mark.skipif(media.find_ffmpeg() is None, reason="ffmpeg not available")
