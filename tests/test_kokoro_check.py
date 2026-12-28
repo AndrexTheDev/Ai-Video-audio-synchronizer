@@ -123,7 +123,7 @@ def test_kokoro_check_vulkan_falls_back_to_cpu_on_unsupported_host(home, monkeyp
     assert report["validation"] == "hardware_required"
 
 
-def test_kokoro_decision_fields_distinguish_vulkan_session_and_fallback():
+def test_kokoro_decision_fields_distinguish_session_and_fallback():
     from types import SimpleNamespace
 
     tts = SimpleNamespace(last_decision={
@@ -151,6 +151,23 @@ def test_kokoro_decision_fields_distinguish_vulkan_session_and_fallback():
         "actual_providers": ["CPUExecutionProvider"],
     }
     _, used, fallback = cli._kokoro_decision_fields(tts, "vulkan")
+    assert used is False
+    assert fallback is False
+
+    tts.last_decision = {
+        "requested": "directml", "active": False,
+        "fallback_from": "directml",
+        "actual_providers": ["CPUExecutionProvider"],
+    }
+    _, used, fallback = cli._kokoro_decision_fields(tts, "directml")
+    assert used is False
+    assert fallback is True
+
+    tts.last_decision = {
+        "requested": "directml", "active": False,
+        "actual_providers": ["CPUExecutionProvider"],
+    }
+    _, used, fallback = cli._kokoro_decision_fields(tts, "directml")
     assert used is False
     assert fallback is False
 
