@@ -1190,7 +1190,16 @@ class KokoroTts:
                     raise RuntimeError(
                         "Could not verify the Vulkan/WebGPU session provider."
                     ) from exc
-                actual = providers
+                if requested == "directml" and decision.get("active"):
+                    # Do not turn an unverifiable DirectML session into a
+                    # claimed DirectML success.  The existing loader will
+                    # explicitly retry with a CPU-only session instead.
+                    raise RuntimeError(
+                        "Could not verify the DirectML session provider."
+                    ) from exc
+                # For CPU, session creation may still be useful, but an empty
+                # actual list is honest when the runtime cannot report it.
+                actual = []
             if use_vulkan and accel.VULKAN_PROVIDER not in actual:
                 raise RuntimeError(
                     "The WebGPU provider was not registered; refusing a non-WebGPU session."

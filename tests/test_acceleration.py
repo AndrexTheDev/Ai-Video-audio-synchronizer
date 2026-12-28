@@ -209,6 +209,68 @@ def test_kokoro_directml_inference_falls_back_to_cpu(tmp_path, monkeypatch):
     assert engine._using_directml is False
 
 
+def test_kokoro_directml_metadata_failure_falls_back_to_cpu(tmp_path, monkeypatch):
+    _pack(tmp_path, monkeypatch)
+    sessions = []
+    _install_fake_kokoro(monkeypatch, sessions)
+
+    class BrokenSession:
+        def __init__(self, providers):
+            self.providers = list(providers)
+
+        def get_providers(self):
+            raise ValueError("provider metadata unavailable")
+
+    def inference_session(model_path, providers):
+        if accel.DIRECTML_PROVIDER in providers:
+            session = BrokenSession(providers)
+        else:
+            session = _FakeSession(model_path, providers)
+        sessions.append(session)
+        return session
+
+    monkeypatch.setattr(sys.modules["onnxruntime"], "InferenceSession", inference_session)
+    monkeypatch.setattr(accel, "provider_decision", _fake_directml_decision)
+    messages = []
+    from avsync.engines import KokoroTts
+
+    engine = KokoroTts(acceleration="directml", log=messages.append)
+    engine._load_model(engine._files())
+
+    assert [session.providers for session in sessions] == [
+        [accel.DIRECTML_PROVIDER, accel.CPU_PROVIDER],
+        [accel.CPU_PROVIDER],
+    ]
+    assert engine._using_directml is False
+    assert engine.last_decision["fallback_from"] == "directml"
+    assert engine.last_decision["actual_providers"] == [accel.CPU_PROVIDER]
+    assert any("retrying once on CPU" in message for message in messages)
+
+
+def test_kokoro_cpu_metadata_failure_does_not_invent_actual_providers(tmp_path, monkeypatch):
+    _pack(tmp_path, monkeypatch)
+    _install_fake_kokoro(monkeypatch, [])
+
+    class BrokenSession:
+        def get_providers(self):
+            raise ValueError("provider metadata unavailable")
+
+    monkeypatch.setattr(
+        sys.modules["onnxruntime"], "InferenceSession",
+        lambda _model_path, providers: BrokenSession(),
+    )
+    monkeypatch.setattr(accel, "provider_decision", lambda requested, hardware=None: {
+        "requested": "cpu", "active": False, "providers": [accel.CPU_PROVIDER],
+    })
+    from avsync.engines import KokoroTts
+
+    engine = KokoroTts(acceleration="cpu")
+    engine._create_model(engine._files(), engine._decision())
+
+    assert engine.last_decision["actual_providers"] == []
+    assert engine._using_directml is False
+
+
 def test_kokoro_directml_session_failure_falls_back_to_cpu(tmp_path, monkeypatch):
     _pack(tmp_path, monkeypatch)
     sessions = []
