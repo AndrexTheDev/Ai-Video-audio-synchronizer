@@ -350,13 +350,45 @@ def _run_synth_check(voice_id: str) -> int:
     return 0 if report["ok"] else 1
 
 
+def _kokoro_decision_fields(tts, requested: str) -> tuple[dict, bool, bool]:
+    """Return the final decision and explicit Vulkan/fallback classifications."""
+    try:
+        decision = dict(tts.last_decision or {})
+    except (TypeError, ValueError):
+        return {}, False, False
+    if not decision:
+        return decision, False, False
+    from avsync.acceleration import VULKAN_PROVIDER
+
+    actual = decision.get("actual_providers", []) or []
+    if not isinstance(actual, (list, tuple, set)):
+        actual = [actual]
+    used_vulkan = bool(
+        requested == "vulkan"
+        and decision.get("requested") == "vulkan"
+        and decision.get("active") is True
+        and not decision.get("fallback_from")
+        and VULKAN_PROVIDER in actual
+    )
+    used_cpu_fallback = bool(
+        requested == "vulkan"
+        and (
+            decision.get("fallback_from") == "vulkan"
+            or decision.get("active") is not True
+        )
+    )
+    return decision, used_vulkan, used_cpu_fallback
+
+
 def _run_kokoro_check(voice_id: str, acceleration: str = "cpu",
                       vulkan_adapter: int = 0) -> int:
     """End-to-end proof that the Kokoro pack synthesizes audible speech.
 
     Writes kokoro-check.json next to the other reports in app-data and
     returns 0 only if speech was produced (duration + non-silent RMS).
-    Used by the Windows CI job against the packaged exe.
+    ``ok`` is an audio proof only; the Vulkan/fallback fields separately
+    classify the final execution decision.  Used by Windows CI and the
+    hardware spike against the packaged exe.
     """
     import numpy as np
 
@@ -364,7 +396,23 @@ def _run_kokoro_check(voice_id: str, acceleration: str = "cpu",
     from avsync.emotion import read_wav_pcm16
     from avsync.engines import KokoroTts
 
-    report: dict = {"ok": False, "voice_id": voice_id}
+    report: dict = {
+        "ok": False,
+        "voice_id": voice_id,
+        "vulkan_session_used": False,
+        "cpu_fallback_used": False,
+        "validation": "hardware_required" if acceleration == "vulkan" else "not_applicable",
+    }
+    tts = None
+
+    def refresh_acceleration() -> None:
+        if tts is None:
+            return
+        decision, used_vulkan, used_fallback = _kokoro_decision_fields(tts, acceleration)
+        report["acceleration"] = decision or {"requested": acceleration}
+        report["vulkan_session_used"] = used_vulkan
+        report["cpu_fallback_used"] = used_fallback
+
     try:
         tts = KokoroTts(
             acceleration=acceleration, vulkan_adapter=vulkan_adapter
@@ -382,7 +430,7 @@ def _run_kokoro_check(voice_id: str, acceleration: str = "cpu",
         report["acceleration"] = tts.last_decision or {"requested": acceleration}
         out_path = str(config.app_data_dir() / "kokoro-check.wav")
         duration = tts.synth("Hello, this is a test of the voice.", chosen, 1.0, out_path)
-        report["acceleration"] = tts.last_decision or {"requested": acceleration}
+        refresh_acceleration()
         samples, sr = read_wav_pcm16(out_path)
         # read_wav_pcm16 returns raw int16; normalize before squaring.
         pcm = np.asarray(samples, dtype=np.float32).reshape(-1) / 32768.0
@@ -397,6 +445,7 @@ def _run_kokoro_check(voice_id: str, acceleration: str = "cpu",
         if not report["ok"]:
             report["error"] = "synthesized audio is silent or too short"
     except Exception as exc:
+        refresh_acceleration()
         report["error"] = f"{type(exc).__name__}: {exc}"
     out = config.app_data_dir() / "kokoro-check.json"
     out.parent.mkdir(parents=True, exist_ok=True)
