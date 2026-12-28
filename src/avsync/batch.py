@@ -18,6 +18,7 @@ Semantics:
 
 from __future__ import annotations
 
+import os
 import threading
 import traceback
 from dataclasses import dataclass
@@ -84,15 +85,20 @@ class BatchRunner:
 
     @staticmethod
     def _dedupe(path: str, seen: set[str]) -> str:
-        if path not in seen:
-            seen.add(path)
+        # On Windows, case and separator differences still identify the same
+        # output file.  Keep the original path for the user, but compare a
+        # normalized key so batch items cannot overwrite one another.
+        key = os.path.normcase(path)
+        if key not in seen:
+            seen.add(key)
             return path
         p = Path(path)
         n = 2
         while True:
             cand = str(p.with_name(f"{p.stem}_{n}{p.suffix}"))
-            if cand not in seen:
-                seen.add(cand)
+            cand_key = os.path.normcase(cand)
+            if cand_key not in seen:
+                seen.add(cand_key)
                 return cand
             n += 1
 
