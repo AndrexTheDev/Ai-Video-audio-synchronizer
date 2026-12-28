@@ -811,7 +811,7 @@ function openWizard() { $("#wizard").classList.remove("hidden"); renderWizard();
 function closeWizard() { $("#wizard").classList.add("hidden"); stopWizPoll(); }
 
 function wizDots() {
-  $("#wizSteps").innerHTML = WIZ_STEPS.map((_, i) =>
+  $("#wizSteps").innerHTML = WIZ_TITLES.map((_, i) =>
     `<div class="wiz-dot ${i === wizard.step ? "active" : ""} ${i < wizard.step ? "done" : ""}">${i + 1}</div>`).join("");
 }
 function wizCheckHtml(c) {
