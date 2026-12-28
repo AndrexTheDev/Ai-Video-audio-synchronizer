@@ -25,6 +25,7 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
 import tarfile
 import threading
 import urllib.error
@@ -428,7 +429,6 @@ def build_first_run_plan(ctx: DownloadContext, selected_ids: set[str]) -> dict:
     """Ordered download plan + total size for the wizard."""
     plan: list[Component] = []
     seen: set[str] = set()
-    by_id = {c.id: c for c in all_components(ctx)}
 
     # Dependency: LLM model needs the runtime.
     ids = set(selected_ids)

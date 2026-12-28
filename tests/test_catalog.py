@@ -1,8 +1,9 @@
 """Catalog, download plan, downloader and budget tests."""
 
 import hashlib
+import sys
 import zipfile
-from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -49,6 +50,25 @@ def test_first_run_plan_includes_core_and_llm_dependency():
     assert "llm-runtime" in plan["ids"]  # pulled in as dependency
     assert "kokoro-pack" not in plan["ids"]
     assert plan["total_mb"] > 0
+
+
+def test_pip_component_install_uses_python(monkeypatch, tmp_path):
+    monkeypatch.setenv("AVSYNC_HOME", str(tmp_path))
+    ctx = DownloadContext(target_lang="de", profile="balanced", whisper_model="small")
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append((command, kwargs))
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(catalog.subprocess, "run", fake_run)
+    result = catalog.DownloadManager().run_plan(ctx, ["chatterbox-pack"])
+
+    assert result["chatterbox-pack"]["ok"] is True
+    assert calls == [(
+        [sys.executable, "-m", "pip", "install", "chatterbox-tts"],
+        {"capture_output": True, "text": True},
+    )]
 
 
 def test_download_file_and_checksum(tmp_path):

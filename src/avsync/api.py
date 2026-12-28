@@ -20,7 +20,7 @@ from .acceleration import (
     acceleration_status, normalize_acceleration, validate_vulkan_adapter,
 )
 from .batch import BatchItem, BatchRunner
-from .engines import DEMO_LINES_EN, DEMO_TRANSLATIONS, normalize_lang
+from .engines import DEMO_LINES_EN, DEMO_TRANSLATIONS
 from .hardware import PROFILE_INFO, detect_hardware, recommend_for
 from .pipeline import Pipeline, PipelineCancelled, default_output_path
 from .segments import EmotionResult, JobConfig, JobData, Segment, SpeakerInfo

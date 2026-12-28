@@ -255,7 +255,7 @@ def build_voice_timeline(
     if not clips:
         _run([
             ffmpeg, "-y", "-f", "lavfi",
-            "-i", f"anullsrc=channel_layout=stereo:sample_rate=48000",
+            "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
             "-t", f"{total_duration:.3f}", "-c:a", "pcm_s16le", str(out_wav),
         ], cancel=cancel)
         return out_wav

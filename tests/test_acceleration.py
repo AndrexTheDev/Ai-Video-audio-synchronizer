@@ -4,7 +4,6 @@ import sys
 import types
 
 import numpy as np
-import pytest
 
 from avsync import acceleration as accel
 from avsync import config
