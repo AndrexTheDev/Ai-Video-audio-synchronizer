@@ -1175,9 +1175,11 @@ class KokoroTts:
                 session = ort.InferenceSession(model_path, providers=providers)
             try:
                 actual = list(session.get_providers())
-            except Exception:
+            except Exception as exc:
                 if use_vulkan:
-                    raise RuntimeError("Could not verify the Vulkan/WebGPU session provider.")
+                    raise RuntimeError(
+                        "Could not verify the Vulkan/WebGPU session provider."
+                    ) from exc
                 actual = providers
             if use_vulkan and accel.VULKAN_PROVIDER not in actual:
                 raise RuntimeError(
