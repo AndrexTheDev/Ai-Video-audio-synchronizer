@@ -190,6 +190,7 @@ class Pipeline:
                     speaker_labels = [f"SPEAKER_{i % 2:02d}" for i in range(len(asr_segments))]
                 self._emit("speakers", 0.40, "Demo mode: alternating speakers.")
             else:
+                diarizer = None
                 try:
                     diarizer = SherpaDiarizer(threads=min(2, threads))
                     if diarizer.available():
@@ -200,7 +201,10 @@ class Pipeline:
                         self.log_cb("Speaker pack not installed — treating audio as one speaker (Models tab to enable).")
                 except Exception as exc:
                     self.log_cb(f"Speaker detection failed ({exc}) — continuing with one speaker.")
-                del diarizer
+                finally:
+                    # Release the optional engine even if construction or
+                    # diarization failed before a complete instance existed.
+                    del diarizer
                 self._emit("speakers", 0.40, f"Speakers: {len(set(speaker_labels))} detected.")
         else:
             self._emit("speakers", 0.40, "Speaker detection skipped.")
