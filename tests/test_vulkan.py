@@ -273,6 +273,29 @@ def test_vulkan_session_without_webgpu_is_not_accepted(tmp_path, monkeypatch):
     assert engine._using_vulkan is False
 
 
+def test_vulkan_provider_verification_preserves_cause(tmp_path, monkeypatch):
+    _pack(tmp_path, monkeypatch)
+    _install_fake_kokoro(monkeypatch, [])
+
+    class BrokenSession:
+        def get_providers(self):
+            raise ValueError("provider metadata unavailable")
+
+    monkeypatch.setattr(
+        accel, "create_vulkan_session",
+        lambda *args, **kwargs: BrokenSession(),
+    )
+    monkeypatch.setattr(accel, "provider_decision", _vulkan_decision)
+    from avsync.engines import KokoroTts
+
+    engine = KokoroTts(acceleration="vulkan")
+    with pytest.raises(RuntimeError, match="Could not verify") as exc_info:
+        engine._create_model(engine._files(), engine._decision())
+
+    assert isinstance(exc_info.value.__cause__, ValueError)
+    assert str(exc_info.value.__cause__) == "provider metadata unavailable"
+
+
 def test_create_vulkan_session_requests_vulkan_and_one_physical_adapter(monkeypatch):
     events = {}
     device = SimpleNamespace(ep_name=accel.VULKAN_PROVIDER)
