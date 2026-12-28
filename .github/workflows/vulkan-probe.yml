@@ -41,12 +41,21 @@ jobs:
         run: |
           $probeArgs = @("--adapter", $env:ADAPTER, "--report", "vulkan-probe.json")
           if ($env:REQUIRE_HARDWARE -eq "true") { $probeArgs += "--require-hardware" }
-          python scripts\vulkan_windows_probe.py @probeArgs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $probeOutput = "vulkan-probe-output.txt"
+          python scripts\vulkan_windows_probe.py @probeArgs *> $probeOutput
+          $probeExit = $LASTEXITCODE
+          Get-Content $probeOutput
+          if (-not (Test-Path "vulkan-probe.json")) {
+            "Probe exited without creating vulkan-probe.json." | Out-File -FilePath "vulkan-probe-missing-report.txt"
+          }
+          if ($probeExit -ne 0) { exit $probeExit }
       - name: Upload probe report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: vulkan-windows-probe
-          path: vulkan-probe.json
-          if-no-files-found: error
+          path: |
+            vulkan-probe.json
+            vulkan-probe-output.txt
+            vulkan-probe-missing-report.txt
+          if-no-files-found: warn
