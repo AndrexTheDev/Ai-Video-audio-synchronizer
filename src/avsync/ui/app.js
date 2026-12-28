@@ -112,11 +112,7 @@ async function init() {
     updateDirectmlState();
   });
 
-  renderProfileCards($("#profileCards"), selectedProfile, (p) => {
-    selectedProfile = p;
-    renderProfileCards($("#profileCards"), selectedProfile, (x) => { selectedProfile = x; });
-    callApi("save_settings", { patch: { profile: p } }, [{ profile: p }]);
-  });
+  paintCreateProfiles();
 
   const rec = BOOT.recommendation;
   $("#hwExplain").textContent =
