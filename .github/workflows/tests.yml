@@ -21,9 +21,9 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install test dependencies (core only — AI libs are lazy)
-        run: python -m pip install --upgrade pip numpy pytest
-      - name: Install imageio-ffmpeg if available (E2E video test)
-        continue-on-error: true
+        run: python -m pip install --upgrade pip numpy pytest sacremoses
+      - name: Install imageio-ffmpeg for the offline E2E video test (Linux)
+        if: runner.os == 'Linux'
         run: python -m pip install imageio-ffmpeg
       - name: Run tests
         run: python -m pytest -q
