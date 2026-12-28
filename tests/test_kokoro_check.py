@@ -68,6 +68,9 @@ def test_kokoro_check_passes_with_pack(home):
     assert report["voice_id"] == "af_heart"
     assert report["sample_rate"] == 24000
     assert report["duration_s"] >= 0.3 and report["rms"] > 0.01
+    assert report["vulkan_session_used"] is False
+    assert report["cpu_fallback_used"] is False
+    assert report["validation"] == "not_applicable"
     assert (home / "kokoro-check.wav").exists()
     create_calls = [c for c in _FakeKokoro.calls if c[0] == "create"]
     assert create_calls and create_calls[0][3] == "en-us"  # lang kwarg
@@ -115,6 +118,30 @@ def test_kokoro_check_vulkan_falls_back_to_cpu_on_unsupported_host(home, monkeyp
     assert report["acceleration"]["requested"] == "vulkan"
     assert report["acceleration"]["active"] is False
     assert report["acceleration"]["providers"] == ["CPUExecutionProvider"]
+    assert report["vulkan_session_used"] is False
+    assert report["cpu_fallback_used"] is True
+    assert report["validation"] == "hardware_required"
+
+
+def test_kokoro_decision_fields_distinguish_vulkan_session_and_fallback():
+    from types import SimpleNamespace
+
+    tts = SimpleNamespace(last_decision={
+        "requested": "vulkan", "active": True,
+        "actual_providers": ["WebGpuExecutionProvider", "CPUExecutionProvider"],
+    })
+    decision, used, fallback = cli._kokoro_decision_fields(tts, "vulkan")
+    assert decision["requested"] == "vulkan"
+    assert used is True
+    assert fallback is False
+
+    tts.last_decision = {
+        "requested": "vulkan", "active": False, "fallback_from": "vulkan",
+        "actual_providers": ["CPUExecutionProvider"],
+    }
+    _, used, fallback = cli._kokoro_decision_fields(tts, "vulkan")
+    assert used is False
+    assert fallback is True
 
 
 def test_kokoro_check_without_pack_fails_cleanly(home):

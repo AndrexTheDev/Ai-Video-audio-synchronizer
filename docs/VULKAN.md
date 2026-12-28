@@ -130,7 +130,11 @@ conservative gate to accommodate a prototype.
    ONNX and voices files and the installed `Kokoro.from_session` integration.
 5. **Run real inference.**  Verify session creation, `get_providers()`, output
    duration, sample rate, non-silent RMS, and audible speech.  Compare against
-   the existing CPU result and inspect any CPU node fallback.
+   the existing CPU result and inspect any CPU node fallback.  The
+   `--kokoro-check` report's `ok` field proves only audible speech.  For a
+   Vulkan spike require `vulkan_session_used=true` and
+   `cpu_fallback_used=false`, plus independent driver/backend diagnostics;
+   `validation=hardware_required` must not be treated as a hardware pass.
 6. **Test failure behavior.**  Repeat with the plugin absent, an incompatible
    ORT version, no Vulkan adapter, and session/inference failures.  Each case
    must produce a clear diagnostic and an explicit CPU retry.
