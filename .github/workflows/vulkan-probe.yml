@@ -1,0 +1,46 @@
+name: Vulkan plugin probe (Windows)
+
+on:
+  workflow_dispatch:
+    inputs:
+      adapter:
+        description: Zero-based Dawn adapter index
+        required: false
+        default: "0"
+      require_hardware:
+        description: Fail if no physical WebGPU EP device is found
+        required: false
+        type: boolean
+        default: false
+
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install isolated pinned Vulkan runtime
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "onnxruntime==1.24.4" "onnxruntime-ep-webgpu==0.6.0" "numpy>=2.0.2" "onnx>=1.16,<2"
+      - name: Register plugin and probe devices
+        shell: pwsh
+        env:
+          PYTHONPATH: ${{ github.workspace }}/src
+          ADAPTER: ${{ inputs.adapter }}
+          REQUIRE_HARDWARE: ${{ inputs.require_hardware }}
+        run: |
+          $probeArgs = @("--adapter", $env:ADAPTER, "--report", "vulkan-probe.json")
+          if ($env:REQUIRE_HARDWARE -eq "true") { $probeArgs += "--require-hardware" }
+          python scripts\vulkan_windows_probe.py @probeArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload probe report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vulkan-windows-probe
+          path: vulkan-probe.json
+          if-no-files-found: error

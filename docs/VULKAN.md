@@ -157,6 +157,19 @@ checks, but they are not evidence of Vulkan inference.  A GPU/hardware job or a
 manual Windows Vulkan machine is required for that claim.  Any future license
 review is separate; this prototype does not change existing licensing decisions.
 
+For an isolated package/registration check, the manually dispatched
+`Vulkan plugin probe (Windows)` workflow installs only ONNX Runtime 1.24.4 and
+`onnxruntime-ep-webgpu` 0.6.0 in a separate Python environment.  It uses
+`scripts/vulkan_windows_probe.py` and uploads `vulkan-probe.json`.  If no
+physical EP device is found, the default probe exits successfully after the
+package/registration check and explicitly reports `skipped_no_physical_adapter`;
+that is **not** a hardware pass.  `--require-hardware` makes a missing adapter a
+failure.  When a device exists, the probe attempts a tiny Mul graph through the
+same strict session path, but this still does not prove Kokoro compatibility or
+independent physical-adapter mapping.  Run it with `gh workflow run
+vulkan-probe.yml --ref <branch> -f adapter=0`; use a self-hosted Windows GPU
+runner or a manual Windows machine for the real hardware spike.
+
 ## Decision
 
 **Keep the prototype opt-in and source-only until the hardware spike passes.**
