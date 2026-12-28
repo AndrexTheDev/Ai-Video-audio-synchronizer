@@ -272,7 +272,7 @@ class Pipeline:
 
         segments: list[Segment] = []
         speaker_voice = {s.id: s.voice_id for s in speakers}
-        for idx, (seg, em) in enumerate(zip(asr_segments, emotions)):
+        for idx, (seg, em) in enumerate(zip(asr_segments, emotions, strict=True)):
             self._check_cancel()
             delivery = delivery_for(em.label, em.intensity)
             _voice = speaker_voice.get(speaker_labels[idx], "")
@@ -404,9 +404,11 @@ class Pipeline:
             if idx + 1 < len(job.segments):
                 pause_after = max(0.0, job.segments[idx + 1].start - seg.end)
 
+            reference_wav = clone_refs.get(seg.speaker_id)
+
             def synth_fn(text: str, speed: float, out_path: str,
                          _voice=voice_id, _pitch=pitch, _seg=seg,
-                         _delivery=delivery, _ref=clone_refs.get(seg.speaker_id)) -> float:
+                         _delivery=delivery, _ref=reference_wav) -> float:
                 dur = router.synth(
                     text, _voice, speed, out_path,
                     pitch_hz=_pitch, emotion_label=_seg.emotion.label,

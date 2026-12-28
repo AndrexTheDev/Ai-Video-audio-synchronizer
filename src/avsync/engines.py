@@ -354,6 +354,18 @@ class SherpaDiarizer:
         return [(float(s.start), float(s.end), int(s.speaker)) for s in segs]
 
 
+def _accumulate_speaker_votes(
+    votes: dict[int, float],
+    diar: list[tuple[float, float, int]],
+    start: float,
+    end: float,
+) -> None:
+    for ds, de, spk in diar:
+        overlap = min(end, de) - max(start, ds)
+        if overlap > 0:
+            votes[spk] = votes.get(spk, 0.0) + overlap
+
+
 def assign_speakers_to_segments(
     diar: list[tuple[float, float, int]],
     segments: list[AsrSegment],
@@ -362,18 +374,13 @@ def assign_speakers_to_segments(
     labels: list[str] = []
     for seg in segments:
         votes: dict[int, float] = {}
-
-        def vote(a: float, b: float) -> None:
-            for ds, de, spk in diar:
-                overlap = min(b, de) - max(a, ds)
-                if overlap > 0:
-                    votes[spk] = votes.get(spk, 0.0) + overlap
-
         if seg.words:
-            for w in seg.words:
-                vote(float(w["start"]), float(w["end"]))
+            for word in seg.words:
+                _accumulate_speaker_votes(
+                    votes, diar, float(word["start"]), float(word["end"])
+                )
         else:
-            vote(seg.start, seg.end)
+            _accumulate_speaker_votes(votes, diar, seg.start, seg.end)
         best = max(votes.items(), key=lambda kv: kv[1])[0] if votes else 0
         labels.append(f"SPEAKER_{best:02d}")
     return labels
@@ -786,7 +793,10 @@ class ArgosTranslator:
             length_penalty=0.2,
         )
         out_map: dict[int, list[str]] = {}
-        for (idx, _), res in zip(flat, results):
+        # Keep the existing fallback for missing results below; this zip is
+        # intentionally non-strict so a partial batch cannot discard the
+        # original text for the affected segment.
+        for (idx, _), res in zip(flat, results, strict=False):
             toks = res.hypotheses[0] if getattr(res, "hypotheses", None) else []
             out_map.setdefault(idx, []).append(decode(toks))
         out: list[str] = []
