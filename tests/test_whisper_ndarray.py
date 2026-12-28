@@ -37,7 +37,6 @@ class _FakeWhisperModel:
 def fake_whisper(monkeypatch):
     mod = types.ModuleType("faster_whisper")
     mod.WhisperModel = _FakeWhisperModel
-    parent = types.ModuleType("faster_whisper_pkg")
     monkeypatch.setitem(sys.modules, "faster_whisper", mod)
     _FakeWhisperModel.captured = {}
     return _FakeWhisperModel
