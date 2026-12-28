@@ -163,12 +163,15 @@ For an isolated package/registration check, the manually dispatched
 `scripts/vulkan_windows_probe.py` and uploads `vulkan-probe.json`.  If no
 physical EP device is found, the default probe exits successfully after the
 package/registration check and explicitly reports `skipped_no_physical_adapter`;
-that is **not** a hardware pass.  `--require-hardware` makes a missing adapter a
-failure.  When a device exists, the probe attempts a tiny Mul graph through the
-same strict session path, but this still does not prove Kokoro compatibility or
-independent physical-adapter mapping.  Run it with `gh workflow run
-vulkan-probe.yml --ref <branch> -f adapter=0`; use a self-hosted Windows GPU
-runner or a manual Windows machine for the real hardware spike.
+that is **not** a hardware pass.  If an OS/EP device exists but Dawn reports
+zero Vulkan adapters, it likewise reports `skipped_no_vulkan_adapter` without
+attempting inference.  `--require-hardware` makes either missing-adapter case a
+failure.  When a Vulkan session can be created, the probe attempts a tiny Mul
+graph through the same strict session path, but this still does not prove
+Kokoro compatibility or independent physical-adapter mapping.  Run it with
+`gh workflow run vulkan-probe.yml --ref <branch> -f adapter=0`; use a
+self-hosted Windows GPU runner or a manual Windows machine for the real
+hardware spike.
 
 ## Decision
 

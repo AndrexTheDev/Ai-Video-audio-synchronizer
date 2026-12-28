@@ -31,6 +31,12 @@ def _json_safe(value):
         return "<unprintable>"
 
 
+def _no_vulkan_adapter_error(exc: Exception) -> bool:
+    """Recognize Dawn's explicit zero-adapter result, not a graph failure."""
+    message = str(exc)
+    return "Dawn enumerated 0 adapter" in message and "out of range" in message
+
+
 def _make_mul_model(path: Path) -> None:
     import onnx
     from onnx import TensorProto, helper
@@ -133,11 +139,28 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:
         report["error"] = str(exc) or type(exc).__name__
         report["traceback"] = traceback.format_exc()
-        if report["package_probe"] == "passed" and report["device_probe"] == "found":
-            report["session_probe"] = "failed"
+        no_vulkan_adapter = (
+            report["package_probe"] == "passed"
+            and report["device_probe"] == "found"
+            and _no_vulkan_adapter_error(exc)
+        )
+        if no_vulkan_adapter:
+            report["device_probe"] = "found_os_device_but_no_vulkan_adapter"
+            report["session_probe"] = (
+                "failed_no_vulkan_adapter" if args.require_hardware
+                else "skipped_no_vulkan_adapter"
+            )
+            report["note"] = (
+                "An OS/EP device exists, but Dawn reports no Vulkan adapter; "
+                "session creation was rejected and no inference was attempted."
+            )
+            exit_code = 1 if args.require_hardware else 0
         else:
-            report["package_probe"] = "failed"
-        exit_code = 1
+            if report["package_probe"] == "passed" and report["device_probe"] == "found":
+                report["session_probe"] = "failed"
+            else:
+                report["package_probe"] = "failed"
+            exit_code = 1
     finally:
         report_path = Path(args.report)
         report_path.parent.mkdir(parents=True, exist_ok=True)
