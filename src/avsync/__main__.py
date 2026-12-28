@@ -351,7 +351,7 @@ def _run_synth_check(voice_id: str) -> int:
 
 
 def _kokoro_decision_fields(tts, requested: str) -> tuple[dict, bool, bool]:
-    """Return the final decision and explicit Vulkan/fallback classifications."""
+    """Return the final decision and accelerator/fallback classifications."""
     try:
         decision = dict(tts.last_decision or {})
     except (TypeError, ValueError):
@@ -374,8 +374,8 @@ def _kokoro_decision_fields(tts, requested: str) -> tuple[dict, bool, bool]:
     # any CPU retry was attempted.  Only the recorded fallback transition is
     # evidence that the CPU fallback was actually used.
     used_cpu_fallback = bool(
-        requested == "vulkan"
-        and decision.get("fallback_from") == "vulkan"
+        requested in ("vulkan", "directml")
+        and decision.get("fallback_from") == requested
     )
     return decision, used_vulkan, used_cpu_fallback
 
