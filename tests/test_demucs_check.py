@@ -30,6 +30,7 @@ class _FakeDemucsOnnx(types.ModuleType):
         self.calls.append({
             "kind": "separate", "model": model, "stems": stems,
             "cache_dir": str(cache_dir), "progress": progress,
+            "providers": kwargs.get("providers"),
         })
         samples, sample_rate = read_wav_pcm16(str(input_path))
         mono = samples.astype(np.float32) / 32768.0
@@ -46,6 +47,7 @@ class _FakeDemucsOnnx(types.ModuleType):
         self.calls.append({
             "kind": "prewarm", "models": list(models),
             "cache_dir": str(cache_dir),
+            "providers": kwargs.get("providers"),
         })
         snapshot = (Path(cache_dir) / "models--StemSplitio--htdemucs-onnx"
                     / "snapshots" / "abc123")
@@ -90,6 +92,7 @@ def test_separator_uses_real_api_and_preserves_native_rate(home, tmp_path):
     assert call["model"] == "htdemucs"
     assert call["stems"] == ["drums", "bass", "other"]
     assert Path(call["cache_dir"]) == home_dir / "components" / "demucs"
+    assert call["providers"] == "cpu"
 
     with wave.open(str(output), "rb") as wf:
         assert wf.getframerate() == 48000
@@ -156,6 +159,7 @@ def test_catalog_install_status_and_delete_use_hf_cache(home):
     assert fake.calls == [{
         "kind": "prewarm", "models": ["htdemucs"],
         "cache_dir": str(home_dir / "components" / "demucs"),
+        "providers": "cpu",
     }]
     assert component_status(component, ctx)["installed"] is True
 

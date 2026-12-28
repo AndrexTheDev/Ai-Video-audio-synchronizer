@@ -131,6 +131,7 @@ def test_main_runs_as_toplevel_script_like_in_exe(home):
     assert proc.returncode == 0, proc.stderr
     report = json.loads(proc.stdout)
     assert "hardware" in report and "recommendation" in report
+    assert "acceleration" in report
 
 
 def test_install_component_unknown_id(home):

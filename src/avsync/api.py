@@ -16,6 +16,9 @@ import traceback
 from pathlib import Path
 
 from . import catalog, config, media, presets
+from .acceleration import (
+    acceleration_status, normalize_acceleration, validate_vulkan_adapter,
+)
 from .batch import BatchItem, BatchRunner
 from .engines import DEMO_LINES_EN, DEMO_TRANSLATIONS, normalize_lang
 from .hardware import PROFILE_INFO, detect_hardware, recommend_for
@@ -155,6 +158,7 @@ class Api:
                 "presets": presets.preset_list(),
                 "recommended_profile": self._recommendation.profile,
                 "settings": self.settings.to_dict(),
+                "acceleration": acceleration_status(self._hardware, self.settings.acceleration),
                 "first_run_done": bool(self._state.done),
                 "demo_mode": self.demo_mode,
                 "ffmpeg_found": media.find_ffmpeg() is not None,
@@ -173,6 +177,7 @@ class Api:
             "ok": True,
             "hardware": self._hardware.to_dict(),
             "recommendation": self._recommendation.to_dict(),
+            "acceleration": acceleration_status(self._hardware, self.settings.acceleration),
         }
 
     def save_settings(self, patch: dict | None = None) -> dict:
@@ -181,6 +186,10 @@ class Api:
             allowed = set(self.settings.__dataclass_fields__)  # type: ignore[attr-defined]
             for k, v in patch.items():
                 if k in allowed:
+                    if k == "acceleration":
+                        v = normalize_acceleration(v)
+                    elif k == "vulkan_adapter":
+                        v = validate_vulkan_adapter(v)
                     setattr(self.settings, k, v)
             config.save_settings(self.settings)
             self._state = config.load_state()
@@ -326,6 +335,10 @@ class Api:
             threads=int(patch.get("threads", s.threads or 0)),
             loudness_lufs=float(patch.get("loudness_lufs", s.loudness_lufs)),
             whisper_model=s.whisper_model,
+            acceleration=patch.get("acceleration", s.acceleration),
+            vulkan_adapter=validate_vulkan_adapter(
+                patch.get("vulkan_adapter", s.vulkan_adapter)
+            ),
             demo_mode=bool(self.demo_mode or patch.get("demo_mode", False)),
             calibrated_cps=dict(s.calibrated_cps or {}),
         )
@@ -429,6 +442,8 @@ class Api:
             if not paths:
                 return {"ok": False, "error": "No videos selected for the batch."}
             patch = dict(config_patch or {})
+            if "vulkan_adapter" in patch:
+                patch["vulkan_adapter"] = validate_vulkan_adapter(patch["vulkan_adapter"])
             items = [BatchItem(video_path=p) for p in paths]
             self._cancel = threading.Event()
             self._batch_running = True
@@ -642,6 +657,8 @@ class Api:
                 background_mode="voice_only", embed_subtitles=True,
                 translator="argos", emotion_hd=True, diarization=True,
                 threads=self._effective_threads(), loudness_lufs=-16.0,
+                acceleration=self.settings.acceleration,
+                vulkan_adapter=self.settings.vulkan_adapter,
                 demo_mode=True,
             )
             job = JobData(

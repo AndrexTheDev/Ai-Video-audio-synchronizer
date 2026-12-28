@@ -18,6 +18,8 @@ import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from .acceleration import normalize_acceleration, normalize_vulkan_adapter
+
 APP_NAME = "AVSync"
 
 
@@ -87,11 +89,17 @@ class Settings:
     threads: int = 0                   # 0 = auto from hardware detection
     loudness_lufs: float = -16.0
     whisper_model: str = ""            # explicit override, "" = by profile
+    acceleration: str = "cpu"          # cpu | directml | vulkan (Kokoro only, opt-in)
+    vulkan_adapter: int = 0            # Dawn physical adapter index (Kokoro/Vulkan only)
     demo_mode: bool = False            # fake engines, for preview/testing
     preset: str = "standard"           # last applied preset (ui hint only)
     # Learned speaking rates from finished renders:
     # {"voice-id|lang": chars_per_second_at_1.0x} — improves translation budgets.
     calibrated_cps: dict = field(default_factory=dict)
+
+    def __post_init__(self):
+        self.acceleration = normalize_acceleration(self.acceleration)
+        self.vulkan_adapter = normalize_vulkan_adapter(self.vulkan_adapter)
 
     def to_dict(self) -> dict:
         return asdict(self)

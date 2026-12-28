@@ -110,6 +110,14 @@
       <label class="check"><input type="checkbox" id="embedSubs" checked> Embed target-language subtitles and save an .srt sidecar</label>
       <label class="check"><input type="checkbox" id="diarizationChk" checked> Detect speakers (a matched voice per person)</label>
       <label class="check"><input type="checkbox" id="emotionHdChk" checked> Emotion HD pack (SenseVoice) when installed — core emotion analysis always runs either way</label>
+      <label class="check"><input type="checkbox" id="directmlChk"> Optional DirectML for Kokoro (Windows iGPU, ≥16 GB RAM; CPU fallback)</label>
+      <p id="directmlState" class="muted small"></p>
+      <label class="check"><input type="checkbox" id="vulkanChk"> Experimental Vulkan/WebGPU for Kokoro (Windows source prototype; CPU fallback)</label>
+      <label>Vulkan/Dawn physical adapter index
+        <input id="vulkanAdapter" type="number" min="0" step="1" value="0">
+      </label>
+      <p id="vulkanState" class="muted small"></p>
+      <div id="vulkanDevices" class="muted small" style="white-space:pre-wrap"></div>
     </div>
 
     <div class="card">
@@ -206,6 +214,7 @@
       </div>
       <button id="saveSettingsBtn" class="btn primary">Save settings</button>
       <button id="resetWizardBtn" class="btn ghost">Re-run first-start wizard</button>
+      <p class="muted small">DirectML accelerates only Kokoro when explicitly enabled on a compatible Windows iGPU with ≥16 GB RAM. Whisper, Piper, SenseVoice and Demucs remain on CPU; Demucs DirectML is intentionally excluded.</p>
       <p id="calibrationInfo" class="muted small" style="margin-top:14px"></p>
     </div>
     <div class="card">

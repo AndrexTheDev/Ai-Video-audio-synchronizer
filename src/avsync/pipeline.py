@@ -376,7 +376,11 @@ class Pipeline:
             clone_refs = self._prepare_clone_refs(job, workdir)
 
         threads = self._threads(cfg)
-        router = make_tts_router(threads=min(4, threads))
+        router = make_tts_router(
+            threads=min(4, threads), acceleration=cfg.acceleration,
+            hardware=self.hardware, log=self.log_cb,
+            vulkan_adapter=getattr(cfg, "vulkan_adapter", 0),
+        )
         fitter = TimeFitter()
         tts_dir = workdir / "tts"
         tts_dir.mkdir(parents=True, exist_ok=True)
