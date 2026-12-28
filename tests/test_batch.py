@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from avsync import batch as batch_module
 from avsync.batch import BatchItem, BatchRunner
 from avsync.pipeline import PipelineCancelled
 
@@ -108,6 +109,22 @@ def test_duplicate_outputs_are_deduped():
     # Path() normalizes separators on Windows; compare posix-style.
     outs = [i.output_path.replace("\\", "/") for i in items]
     assert outs == ["/out/a_de_dubbed.mp4", "/out/a_de_dubbed_2.mp4"]
+
+
+def test_duplicate_outputs_use_windows_path_normalization(monkeypatch):
+    monkeypatch.setattr(
+        batch_module,
+        "os",
+        SimpleNamespace(path=SimpleNamespace(normcase=lambda value: value.lower())),
+        raising=False,
+    )
+    seen = set()
+
+    first = BatchRunner._dedupe("/out/a.mp4", seen)
+    second = BatchRunner._dedupe("/OUT/A.MP4", seen)
+
+    assert first == "/out/a.mp4"
+    assert second.replace("\\", "/") == "/OUT/A_2.MP4"
 
 
 def test_empty_batch_is_noop():
