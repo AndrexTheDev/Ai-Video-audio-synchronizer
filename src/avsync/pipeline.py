@@ -170,7 +170,7 @@ class Pipeline:
                 "No speech found in this video. If the audio is very quiet/noisy, "
                 "try the Quality profile; music-only intros are skipped automatically."
             )
-        detected_code = normalize_lang(cfg.source_lang) if cfg.source_lang != "auto" else normalize_lang(detected)
+        detected_code = _cfg_lang(cfg) or normalize_lang(detected)
         self._emit("asr", 0.32, f"Transcribed {len(asr_segments)} lines ({detected_code}).")
 
         # Decode once; per-segment slices are taken from this buffer.

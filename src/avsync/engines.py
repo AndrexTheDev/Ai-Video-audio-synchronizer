@@ -54,12 +54,12 @@ def normalize_lang(value: str | None, fallback: str = "en") -> str:
     if v in _NAME_TO_CODE:
         return _NAME_TO_CODE[v]
     base = v.split("-")[0].split("_")[0]
+    if base in ("zh", "cn", "chi"):
+        return "zh"
     if base in _NAME_TO_CODE:
         return _NAME_TO_CODE[base]
     if len(base) == 2 and base.isalpha():
         return base
-    if base in ("zh", "cn", "chi"):
-        return "zh"
     return fallback
 
 
