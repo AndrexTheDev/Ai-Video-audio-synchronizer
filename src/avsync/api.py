@@ -184,14 +184,19 @@ class Api:
         try:
             patch = patch or {}
             allowed = set(self.settings.__dataclass_fields__)  # type: ignore[attr-defined]
+            # Validate and apply the whole patch to a copy first.  Otherwise a
+            # later invalid field can leave the live settings different from
+            # the settings actually saved on disk.
+            updated = config.Settings.from_dict(self.settings.to_dict())
             for k, v in patch.items():
                 if k in allowed:
                     if k == "acceleration":
                         v = normalize_acceleration(v)
                     elif k == "vulkan_adapter":
                         v = validate_vulkan_adapter(v)
-                    setattr(self.settings, k, v)
-            config.save_settings(self.settings)
+                    setattr(updated, k, v)
+            config.save_settings(updated)
+            self.settings = updated
             self._state = config.load_state()
             return {"ok": True, "settings": self.settings.to_dict()}
         except Exception as exc:

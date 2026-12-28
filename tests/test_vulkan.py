@@ -394,6 +394,14 @@ def test_api_rejects_invalid_adapter_without_saving(tmp_path, monkeypatch):
     assert result["ok"] is False
     assert api.settings.vulkan_adapter == 0
 
+    # A valid field earlier in the patch must not leak into the live settings
+    # when a later field fails validation.
+    result = api.save_settings({"acceleration": "vulkan", "vulkan_adapter": -1})
+    assert result["ok"] is False
+    assert api.settings.acceleration == "cpu"
+    assert api.settings.vulkan_adapter == 0
+    assert config.load_settings().acceleration == "cpu"
+
 
 def test_cli_config_propagates_vulkan_adapter():
     args = SimpleNamespace(
