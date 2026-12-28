@@ -49,7 +49,19 @@ jobs:
           $probeLines = Get-Content $probeOutput
           $probeLines
           if ($probeExit -ne 0) {
-            $probeLines | Select-Object -Last 40 | ForEach-Object { Write-Host "::error::$_" }
+            if (Test-Path "vulkan-probe.json") {
+              try {
+                $probeReport = Get-Content "vulkan-probe.json" -Raw | ConvertFrom-Json
+                if ($probeReport.error) { Write-Host "::error::Probe error: $($probeReport.error)" }
+                if ($probeReport.traceback) {
+                  $flatTrace = ($probeReport.traceback -replace "`r`n", " | " -replace "`n", " | ")
+                  if ($flatTrace.Length -gt 5000) { $flatTrace = $flatTrace.Substring($flatTrace.Length - 5000) }
+                  Write-Host "::error::Traceback: $flatTrace"
+                }
+              } catch { Write-Host "::error::Could not parse probe report: $_" }
+            } else {
+              $probeLines | Select-Object -Last 20 | ForEach-Object { Write-Host "::error::$_" }
+            }
           }
           if (-not (Test-Path "vulkan-probe.json")) {
             "Probe exited without creating vulkan-probe.json." | Out-File -FilePath "vulkan-probe-missing-report.txt"
