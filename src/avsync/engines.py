@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import gc
 import json
+import os
 import re
 import subprocess
 import tempfile
@@ -27,6 +28,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import acceleration as accel
 from . import config
 from .catalog import ALL_VOICES, voices_for_lang
 from .emotion import parse_sensevoice_tags, read_wav_pcm16, to_float, write_wav_pcm16
@@ -1074,10 +1076,27 @@ def _kokoro_lang(voice_id: str) -> str:
 
 
 class KokoroTts:
-    """Optional Kokoro-82M pack via the kokoro-onnx pip package."""
+    """Optional Kokoro pack with opt-in DirectML/Vulkan and CPU fallback.
 
-    def __init__(self):
+    kokoro-onnx 0.7 can be constructed from an explicit ONNX Runtime session.
+    That lets us force CPU by default even when an accelerator distribution is
+    installed.  The Vulkan path is an experimental, Windows-only source
+    prototype; older installations use ``ONNX_PROVIDER`` only for DirectML or
+    CPU, never for the plugin-based Vulkan route.
+    """
+
+    _legacy_init_lock = threading.Lock()
+
+    def __init__(self, acceleration: str = "cpu", hardware=None, log=None,
+                 vulkan_adapter: int = 0):
         self._kokoro = None
+        self.acceleration = accel.normalize_acceleration(acceleration)
+        self.vulkan_adapter = accel.normalize_vulkan_adapter(vulkan_adapter)
+        self.hardware = hardware
+        self.log = log or (lambda _message: None)
+        self.last_decision: dict | None = None
+        self._using_directml = False
+        self._using_vulkan = False
 
     def _files(self):
         base = config.components_dir() / "kokoro"
@@ -1090,20 +1109,142 @@ class KokoroTts:
     def available(self, voice_id: str | None = None) -> bool:
         return self._files() is not None
 
-    def synth(self, text: str, voice_id: str, speed: float, out_path: str) -> float:
-        files = self._files()
-        if files is None:
-            raise RuntimeError("Kokoro pack is not downloaded (Models tab → Kokoro voices pack).")
-        if self._kokoro is None:
+    def _decision(self, requested: str | None = None) -> dict:
+        requested = self.acceleration if requested is None else requested
+        decision = accel.provider_decision(requested, self.hardware)
+        self.last_decision = decision
+        return decision
+
+    @staticmethod
+    def _legacy_kokoro(Kokoro, model_path: str, voices_path: str, provider: str):
+        # kokoro-onnx < 0.7 has no from_session().  Its public provider
+        # override is scoped to construction so it cannot leak into another
+        # engine or a subsequent CPU fallback.
+        with KokoroTts._legacy_init_lock:
+            old = os.environ.get("ONNX_PROVIDER")
+            os.environ["ONNX_PROVIDER"] = provider
             try:
-                from kokoro_onnx import Kokoro
-            except Exception as exc:
+                return Kokoro(model_path, voices_path)
+            finally:
+                if old is None:
+                    os.environ.pop("ONNX_PROVIDER", None)
+                else:
+                    os.environ["ONNX_PROVIDER"] = old
+
+    def _create_model(self, files, decision: dict):
+        try:
+            from kokoro_onnx import Kokoro
+        except Exception as exc:
+            raise RuntimeError(
+                "The kokoro-onnx Python package is not installed in this "
+                "environment (pip install kokoro-onnx). The emotion/core "
+                "pipeline does not need it — Piper voices are the default."
+            ) from exc
+
+        model_path, voices_path = str(files[0]), str(files[1])
+        providers = list(decision["providers"])
+        requested = decision.get("requested", self.acceleration)
+        if requested == "vulkan" and not decision.get("active"):
+            reason = decision.get("message", "no Vulkan session can be attempted")
+            self.log(f"Vulkan/WebGPU unavailable ({reason}); explicit CPU fallback.")
+            cpu_decision = {
+                **decision, "requested": "cpu", "active": False,
+                "providers": [accel.CPU_PROVIDER],
+            }
+            model = self._create_model(files, cpu_decision)
+            self.last_decision = {
+                **self.last_decision,
+                "requested": "vulkan",
+                "fallback_from": "vulkan",
+                "unavailable_reason": reason,
+                "vulkan_adapter": self.vulkan_adapter,
+            }
+            return model
+        use_vulkan = requested == "vulkan" and bool(decision.get("active"))
+        using_dml = False
+        using_vulkan = False
+
+        if hasattr(Kokoro, "from_session"):
+            import onnxruntime as ort
+
+            if use_vulkan:
+                session = accel.create_vulkan_session(
+                    model_path, adapter_index=self.vulkan_adapter
+                )
+            else:
+                session = ort.InferenceSession(model_path, providers=providers)
+            try:
+                actual = list(session.get_providers())
+            except Exception:
+                if use_vulkan:
+                    raise RuntimeError("Could not verify the Vulkan/WebGPU session provider.")
+                actual = providers
+            if use_vulkan and accel.VULKAN_PROVIDER not in actual:
                 raise RuntimeError(
-                    "The kokoro-onnx Python package is not installed in this "
-                    "environment (pip install kokoro-onnx). The emotion/core "
-                    "pipeline does not need it — Piper voices are the default."
-                ) from exc
-            self._kokoro = Kokoro(str(files[0]), str(files[1]))
+                    "The WebGPU provider was not registered; refusing a non-WebGPU session."
+                )
+            model = Kokoro.from_session(session, voices_path)
+            if use_vulkan:
+                using_vulkan = True
+            else:
+                using_dml = bool(decision["active"]) and accel.DIRECTML_PROVIDER in actual
+        else:
+            if use_vulkan:
+                raise RuntimeError(
+                    "The Vulkan/WebGPU prototype requires kokoro-onnx with "
+                    "Kokoro.from_session; retrying on CPU."
+                )
+            provider = accel.DIRECTML_PROVIDER if decision["active"] else accel.CPU_PROVIDER
+            model = self._legacy_kokoro(Kokoro, model_path, voices_path, provider)
+            actual = [provider]
+            using_dml = bool(decision["active"])
+
+        self._using_directml = using_dml
+        self._using_vulkan = using_vulkan
+        self.last_decision = {
+            **decision, "actual_providers": actual,
+            "vulkan_adapter": self.vulkan_adapter,
+        }
+        if requested == "directml" and decision["active"] and not using_dml:
+            self.last_decision.update({
+                "active": False,
+                "providers": [accel.CPU_PROVIDER],
+                "fallback_from": "directml",
+            })
+            self.log("DirectML session creation fell back to CPU; continuing on CPU.")
+        return model
+
+    def _load_model(self, files, requested: str | None = None):
+        decision = self._decision(requested)
+        try:
+            self._kokoro = self._create_model(files, decision)
+        except Exception as exc:
+            self._kokoro = None
+            self._using_directml = False
+            self._using_vulkan = False
+            if not decision["active"]:
+                raise
+            accelerator = "Vulkan/WebGPU" if decision.get("requested") == "vulkan" else "DirectML"
+            self.log(f"{accelerator} could not load Kokoro ({exc}); retrying once on CPU.")
+            self._load_cpu_fallback(files, decision)
+        return self._kokoro
+
+    def _load_cpu_fallback(self, files, requested_decision: dict):
+        """Load CPU explicitly while retaining the original request in reports."""
+        requested = requested_decision.get("requested", self.acceleration)
+        cpu_decision = {
+            **requested_decision, "requested": "cpu", "active": False,
+            "providers": [accel.CPU_PROVIDER],
+        }
+        self._kokoro = self._create_model(files, cpu_decision)
+        self.last_decision = {
+            **self.last_decision,
+            "requested": requested,
+            "fallback_from": requested,
+        }
+        return self._kokoro
+
+    def _synth_once(self, text: str, voice_id: str, speed: float):
         lang = _kokoro_lang(voice_id)
         try:
             result = self._kokoro.create(
@@ -1115,11 +1256,40 @@ class KokoroTts:
             samples, sr = result
         else:
             samples, sr = result, 24000
-        samples = np.asarray(samples, dtype=np.float32).reshape(-1)
-        sr = int(sr)
+        return np.asarray(samples, dtype=np.float32).reshape(-1), int(sr)
+
+    def synth(self, text: str, voice_id: str, speed: float, out_path: str) -> float:
+        files = self._files()
+        if files is None:
+            raise RuntimeError("Kokoro pack is not downloaded (Models tab → Kokoro voices pack).")
+        try:
+            if self._kokoro is None:
+                self._load_model(files)
+            samples, sr = self._synth_once(text, voice_id, speed)
+        except Exception as exc:
+            if not (self._using_directml or self._using_vulkan):
+                raise
+            accelerator = "Vulkan/WebGPU" if self._using_vulkan else "DirectML"
+            requested = (self.last_decision or {}).get("requested", self.acceleration)
+            self.log(f"{accelerator} inference failed ({exc}); retrying once on CPU.")
+            self._kokoro = None
+            self._using_directml = False
+            self._using_vulkan = False
+            self._load_cpu_fallback(files, {
+                "requested": requested,
+                "active": True,
+            })
+            samples, sr = self._synth_once(text, voice_id, speed)
+
         Path(out_path).parent.mkdir(parents=True, exist_ok=True)
         write_wav_pcm16(out_path, samples, sr)
         return len(samples) / sr if sr else 0.0
+
+    def clear_cache(self) -> None:
+        self._kokoro = None
+        self._using_directml = False
+        self._using_vulkan = False
+        gc.collect()
 
 
 class FakeTts:
@@ -1166,10 +1336,14 @@ class FakeTts:
 
 
 class TtsRouter:
-    def __init__(self, threads: int = 2):
+    def __init__(self, threads: int = 2, acceleration: str = "cpu",
+                 hardware=None, log=None, vulkan_adapter: int = 0):
         self.sherpa = SherpaPiperTts(threads=threads)
         self.piper_cli = PiperCliTts()
-        self.kokoro = KokoroTts()
+        self.kokoro = KokoroTts(
+            acceleration=acceleration, hardware=hardware, log=log,
+            vulkan_adapter=vulkan_adapter,
+        )
         self.chatterbox = ChatterboxTts()
         self.fake = FakeTts()
 
@@ -1202,10 +1376,15 @@ class TtsRouter:
 
     def clear_caches(self) -> None:
         self.sherpa.clear_cache()
+        self.kokoro.clear_cache()
 
 
-def make_tts_router(threads: int = 2) -> TtsRouter:
-    return TtsRouter(threads=threads)
+def make_tts_router(threads: int = 2, acceleration: str = "cpu",
+                    hardware=None, log=None, vulkan_adapter: int = 0) -> TtsRouter:
+    return TtsRouter(
+        threads=threads, acceleration=acceleration, hardware=hardware,
+        log=log, vulkan_adapter=vulkan_adapter,
+    )
 
 
 # --------------------------------------------------------------------------
@@ -1285,6 +1464,10 @@ class DemucsSeparator:
                 model="htdemucs",
                 stems=["drums", "bass", "other"],
                 cache_dir=cache_dir,
+                # demucs-onnx documents DirectML as unsafe for this graph
+                # (very high VRAM and incorrect stems).  Never inherit a
+                # globally installed GPU provider here.
+                providers="cpu",
             )
         except TypeError as exc:
             raise RuntimeError(

@@ -24,6 +24,13 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt pyinstaller pytest
+          # faster-whisper, demucs-onnx and kokoro-onnx declare a separate
+          # onnxruntime dependency, so the initial install may pull plain ORT.
+          # Both runtime distributions share one import path: remove every
+          # variant, then install DirectML and only its own dependencies.
+          python -m pip uninstall -y onnxruntime onnxruntime-gpu onnxruntime-directml
+          python -m pip install "onnxruntime-directml==1.24.4" flatbuffers numpy packaging protobuf sympy
+          python -c "import onnxruntime as ort; assert 'DmlExecutionProvider' in ort.get_available_providers(), 'DirectML provider missing'"
       - name: Run tests (fake engines, no model downloads)
         run: python -m pytest -q
       - name: Build with PyInstaller
@@ -35,6 +42,16 @@ jobs:
             Get-Content pyinstaller.log -Tail 80
             exit 1
           }
+      - name: Assert DirectML runtime is in the packaged app
+        shell: pwsh
+        run: |
+          $dll = Join-Path "dist\AVSync\_internal\onnxruntime\capi" "DirectML.dll"
+          if (-not (Test-Path $dll)) {
+            Write-Host "::error::DirectML.dll missing from the packaged ONNX Runtime bundle: $dll"
+            Get-ChildItem "dist\AVSync\_internal\onnxruntime" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 30 -ExpandProperty FullName
+            exit 1
+          }
+          Write-Host "Packaged DirectML runtime found: $dll"
       - name: Upload PyInstaller log (on failure)
         if: failure()
         uses: actions/upload-artifact@v4

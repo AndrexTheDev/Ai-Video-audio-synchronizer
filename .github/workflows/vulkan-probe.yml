@@ -1,0 +1,79 @@
+name: Vulkan plugin probe (Windows)
+
+on:
+  # A new workflow is dispatchable only after it reaches the default branch.
+  # This narrow push trigger lets the branch prototype run its own probe too.
+  push:
+    paths:
+      - ".github/workflows/vulkan-probe.yml"
+      - "scripts/vulkan_windows_probe.py"
+  workflow_dispatch:
+    inputs:
+      adapter:
+        description: Zero-based Dawn adapter index
+        required: false
+        default: "0"
+      require_hardware:
+        description: Fail if no physical WebGPU EP device is found
+        required: false
+        type: boolean
+        default: false
+
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install isolated pinned Vulkan runtime
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "onnxruntime==1.24.4" "onnxruntime-ep-webgpu==0.6.0" "numpy>=2.0.2" "onnx>=1.16,<2"
+      - name: Register plugin and probe devices
+        shell: pwsh
+        env:
+          PYTHONPATH: ${{ github.workspace }}/src
+          ADAPTER: ${{ inputs.adapter }}
+          REQUIRE_HARDWARE: ${{ inputs.require_hardware }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:ADAPTER)) { $env:ADAPTER = "0" }
+          if ([string]::IsNullOrWhiteSpace($env:REQUIRE_HARDWARE)) { $env:REQUIRE_HARDWARE = "false" }
+          $probeArgs = @("--adapter", $env:ADAPTER, "--report", "vulkan-probe.json")
+          if ($env:REQUIRE_HARDWARE -eq "true") { $probeArgs += "--require-hardware" }
+          $probeOutput = "vulkan-probe-output.txt"
+          python scripts\vulkan_windows_probe.py @probeArgs *> $probeOutput
+          $probeExit = $LASTEXITCODE
+          $probeLines = Get-Content $probeOutput
+          $probeLines
+          if ($probeExit -ne 0) {
+            if (Test-Path "vulkan-probe.json") {
+              try {
+                $probeReport = Get-Content "vulkan-probe.json" -Raw | ConvertFrom-Json
+                if ($probeReport.error) { Write-Host "::error::Probe error: $($probeReport.error)" }
+                if ($probeReport.traceback) {
+                  $flatTrace = ($probeReport.traceback -replace "`r`n", " | " -replace "`n", " | ")
+                  if ($flatTrace.Length -gt 5000) { $flatTrace = $flatTrace.Substring($flatTrace.Length - 5000) }
+                  Write-Host "::error::Traceback: $flatTrace"
+                }
+              } catch { Write-Host "::error::Could not parse probe report: $_" }
+            } else {
+              $probeLines | Select-Object -Last 20 | ForEach-Object { Write-Host "::error::$_" }
+            }
+          }
+          if (-not (Test-Path "vulkan-probe.json")) {
+            "Probe exited without creating vulkan-probe.json." | Out-File -FilePath "vulkan-probe-missing-report.txt"
+          }
+          if ($probeExit -ne 0) { exit $probeExit }
+      - name: Upload probe report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vulkan-windows-probe
+          path: |
+            vulkan-probe.json
+            vulkan-probe-output.txt
+            vulkan-probe-missing-report.txt
+          if-no-files-found: warn

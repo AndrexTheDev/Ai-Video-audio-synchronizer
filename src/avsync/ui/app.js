@@ -109,6 +109,7 @@ async function init() {
     BOOT = await callApi("get_bootstrap");
     renderModels();
     updateEmotionHdState();
+    updateDirectmlState();
   });
 
   renderProfileCards($("#profileCards"), selectedProfile, (p) => {
@@ -131,9 +132,21 @@ async function init() {
   $("#embedSubs").checked = BOOT.settings.embed_subtitles !== false;
   $("#diarizationChk").checked = BOOT.settings.diarization !== false;
   $("#emotionHdChk").checked = BOOT.settings.emotion_hd !== false;
-  ["bgMode", "translatorSel", "embedSubs", "diarizationChk", "emotionHdChk"].forEach((id) => {
+  $("#directmlChk").checked = BOOT.settings.acceleration === "directml";
+  $("#vulkanChk").checked = BOOT.settings.acceleration === "vulkan";
+  $("#vulkanAdapter").value = String(BOOT.settings.vulkan_adapter || 0);
+  updateDirectmlState();
+  ["bgMode", "translatorSel", "embedSubs", "diarizationChk", "emotionHdChk", "directmlChk", "vulkanChk"].forEach((id) => {
     const el = document.getElementById(id);
     if (el) el.addEventListener("change", clearPresetVisual);
+  });
+  $("#directmlChk").addEventListener("change", () => {
+    if ($("#directmlChk").checked) $("#vulkanChk").checked = false;
+    updateDirectmlState();
+  });
+  $("#vulkanChk").addEventListener("change", () => {
+    if ($("#vulkanChk").checked) $("#directmlChk").checked = false;
+    updateDirectmlState();
   });
   renderCalibration();
 
@@ -155,6 +168,75 @@ function updateEmotionHdState() {
   const hd = compById("sensevoice-hd");
   const el = $("#emotionHdState");
   if (hd && el) el.textContent = hd.installed ? "SenseVoice HD labels are active ✓" : "Tip: the Emotion HD pack (Models tab) makes labels smarter for EN/ZH/JA/KO audio.";
+}
+
+function updateVulkanDeviceDiagnostics(status, vulkan) {
+  const el = $("#vulkanDevices");
+  if (!el) return;
+  if (!vulkan.checked) { el.textContent = ""; return; }
+  const devices = Array.isArray(status.ep_devices) ? status.ep_devices : [];
+  if (!devices.length) {
+    el.textContent = status.requested === "vulkan"
+      ? "No physical WebGPU EP devices reported."
+      : "Save or start to probe Vulkan devices.";
+    return;
+  }
+  const lines = devices.map((device, index) => {
+    const hardware = device.hardware || {};
+    const metadata = hardware.metadata || {};
+    const dxgi = metadata.DxgiAdapterNumber
+      ? ` · DXGI adapter ${metadata.DxgiAdapterNumber}` : "";
+    return `#${index}: ${hardware.vendor || device.ep_vendor || "unknown GPU"} · type ${hardware.type || "unknown"} · vendor ID ${hardware.vendor_id ?? "?"} · device ID ${hardware.device_id ?? "?"}${dxgi}`;
+  });
+  el.textContent = lines.join("\n") + "\nDawn adapter mapping: unverified";
+}
+
+function updateAccelerationStates() {
+  const directmlEl = $("#directmlState");
+  const directml = $("#directmlChk");
+  const vulkanEl = $("#vulkanState");
+  const vulkan = $("#vulkanChk");
+  if (!directmlEl || !directml || !vulkanEl || !vulkan || !BOOT) return;
+  const status = BOOT.acceleration || {};
+  const saved = status.requested || "cpu";
+
+  if (directml.checked) {
+    if (status.active && saved === "directml") {
+      directmlEl.textContent = "DirectML requested for Kokoro; CPU fallback is available.";
+    } else if (saved === "directml" && status.eligible && status.provider_available) {
+      directmlEl.textContent = "DirectML will be used for Kokoro when you start; CPU fallback remains available.";
+    } else if (saved === "directml") {
+      directmlEl.textContent = `DirectML requested, but ${status.message || "it is not available"} CPU will be used.`;
+    } else {
+      directmlEl.textContent = "DirectML selected for Kokoro; availability is checked when you save or start. CPU fallback remains available.";
+    }
+  } else if (saved === "directml") {
+    directmlEl.textContent = "CPU/Vulkan mode selected; DirectML will be disabled when you save or start.";
+  } else {
+    directmlEl.textContent = "CPU mode (default). DirectML is optional for Kokoro only.";
+  }
+  directml.title = directmlEl.textContent;
+
+  if (vulkan.checked) {
+    if (status.active && saved === "vulkan") {
+      vulkanEl.textContent = "Experimental Vulkan/WebGPU requested for Kokoro; CPU fallback is available. Hardware validation is still required.";
+    } else if (saved === "vulkan") {
+      vulkanEl.textContent = `Vulkan/WebGPU requested, but ${status.message || "it is not available"} CPU will be used.`;
+    } else {
+      vulkanEl.textContent = "Experimental Windows source prototype; availability is checked when you save or start. CPU fallback remains available.";
+    }
+  } else if (saved === "vulkan") {
+    vulkanEl.textContent = "CPU/DirectML mode selected; Vulkan/WebGPU will be disabled when you save or start.";
+  } else {
+    vulkanEl.textContent = "Optional experimental Vulkan/WebGPU for Kokoro; not included in the default Windows package.";
+  }
+  vulkan.title = vulkanEl.textContent;
+  updateVulkanDeviceDiagnostics(status, vulkan);
+}
+
+// Keep the existing refresh call sites working while updating both controls.
+function updateDirectmlState() {
+  updateAccelerationStates();
 }
 
 let applyingPreset = false;
@@ -304,6 +386,19 @@ dz.addEventListener("drop", async (e) => {
 });
 ["dragover", "drop"].forEach((ev) => window.addEventListener(ev, (e) => e.preventDefault()));
 
+function vulkanAdapterValue() {
+  const input = $("#vulkanAdapter");
+  const value = Number(input.value || "0");
+  if (!Number.isInteger(value) || value < 0) {
+    const message = "Vulkan adapter index must be a non-negative integer.";
+    input.setCustomValidity(message);
+    input.reportValidity();
+    throw new Error(message);
+  }
+  input.setCustomValidity("");
+  return value;
+}
+
 function currentConfigPatch() {
   return {
     source_lang: $("#sourceLang").value,
@@ -314,15 +409,29 @@ function currentConfigPatch() {
     embed_subtitles: $("#embedSubs").checked,
     diarization: $("#diarizationChk").checked,
     emotion_hd: $("#emotionHdChk").checked,
+    acceleration: $("#vulkanChk").checked ? "vulkan" : $("#directmlChk").checked ? "directml" : "cpu",
+    vulkan_adapter: vulkanAdapterValue(),
   };
 }
 
 $("#startBtn").addEventListener("click", async () => {
   const path = $("#videoPath").value.trim();
   if (!path) { toast("Drop a video first — anything you like, in any language.", true); return; }
-  const patch = { video_path: path, ...currentConfigPatch() };
-  callApi("save_settings", { patch: { target_lang: patch.target_lang, profile: patch.profile, background_mode: patch.background_mode, translator: patch.translator, embed_subtitles: patch.embed_subtitles, diarization: patch.diarization, emotion_hd: patch.emotion_hd, source_lang: patch.source_lang } },
-    [{ target_lang: patch.target_lang, profile: patch.profile, background_mode: patch.background_mode, translator: patch.translator, embed_subtitles: patch.embed_subtitles, diarization: patch.diarization, emotion_hd: patch.emotion_hd, source_lang: patch.source_lang }]);
+  let patch;
+  try {
+    patch = { video_path: path, ...currentConfigPatch() };
+  } catch (error) {
+    toast(error.message, true);
+    return;
+  }
+  const settingsPatch = {
+    target_lang: patch.target_lang, profile: patch.profile,
+    background_mode: patch.background_mode, translator: patch.translator,
+    embed_subtitles: patch.embed_subtitles, diarization: patch.diarization,
+    emotion_hd: patch.emotion_hd, source_lang: patch.source_lang,
+    acceleration: patch.acceleration, vulkan_adapter: patch.vulkan_adapter,
+  };
+  callApi("save_settings", { patch: settingsPatch }, [settingsPatch]);
   $("#jobPanel").classList.remove("hidden");
   $("#jobTitle").textContent = "Transcribing…";
   buildStepper();
@@ -619,9 +728,13 @@ function renderModels() {
 }
 async function refreshBoot() {
   BOOT = await callApi("get_bootstrap");
+  $("#directmlChk").checked = BOOT.settings.acceleration === "directml";
+  $("#vulkanChk").checked = BOOT.settings.acceleration === "vulkan";
+  $("#vulkanAdapter").value = String(BOOT.settings.vulkan_adapter || 0);
   renderModels();
   renderRecent();
   updateEmotionHdState();
+  updateDirectmlState();
 }
 function downloadOne(id) {
   callApi("download_component", { component_id: id, ctx_patch: {} }, [id, {}]);
@@ -644,11 +757,27 @@ function downloadOne(id) {
 
 /* ================= settings / recent ================= */
 $("#saveSettingsBtn").addEventListener("click", async () => {
-  const patch = {
-    threads: parseInt($("#setThreads").value || "0", 10),
-    loudness_lufs: parseFloat($("#setLoudness").value),
-  };
+  let patch;
+  try {
+    patch = {
+      threads: parseInt($("#setThreads").value || "0", 10),
+      loudness_lufs: parseFloat($("#setLoudness").value),
+      acceleration: $("#vulkanChk").checked ? "vulkan" : $("#directmlChk").checked ? "directml" : "cpu",
+      vulkan_adapter: vulkanAdapterValue(),
+    };
+  } catch (error) {
+    toast(error.message, true);
+    return;
+  }
   const r = await callApi("save_settings", { patch }, [patch]);
+  if (r.ok && BOOT) {
+    BOOT.settings.acceleration = patch.acceleration;
+    BOOT = await callApi("get_bootstrap");
+    $("#directmlChk").checked = BOOT.settings.acceleration === "directml";
+    $("#vulkanChk").checked = BOOT.settings.acceleration === "vulkan";
+    $("#vulkanAdapter").value = String(BOOT.settings.vulkan_adapter || 0);
+    updateDirectmlState();
+  }
   toast(r.ok ? "Saved ✓" : (r.error || "Save failed"), !r.ok);
 });
 $("#resetWizardBtn").addEventListener("click", async () => {

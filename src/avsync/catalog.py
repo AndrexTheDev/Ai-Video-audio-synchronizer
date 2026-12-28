@@ -837,7 +837,7 @@ class DownloadManager:
         cache_dir = config.components_dir() / "demucs"
         cache_dir.mkdir(parents=True, exist_ok=True)
         try:
-            demucs_onnx.prewarm(["htdemucs"], cache_dir=cache_dir)
+            demucs_onnx.prewarm(["htdemucs"], cache_dir=cache_dir, providers="cpu")
         except Exception as exc:
             raise DownloadError(f"Could not download the Demucs model: {exc}") from exc
         model_found = any(cache_dir.glob(
