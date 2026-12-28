@@ -44,7 +44,11 @@ jobs:
           $probeOutput = "vulkan-probe-output.txt"
           python scripts\vulkan_windows_probe.py @probeArgs *> $probeOutput
           $probeExit = $LASTEXITCODE
-          Get-Content $probeOutput
+          $probeLines = Get-Content $probeOutput
+          $probeLines
+          if ($probeExit -ne 0) {
+            $probeLines | Select-Object -Last 40 | ForEach-Object { Write-Host "::error::$_" }
+          }
           if (-not (Test-Path "vulkan-probe.json")) {
             "Probe exited without creating vulkan-probe.json." | Out-File -FilePath "vulkan-probe-missing-report.txt"
           }
