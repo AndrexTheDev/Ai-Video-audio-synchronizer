@@ -339,7 +339,7 @@ class Api:
             diarization=bool(patch.get("diarization", s.diarization)),
             threads=int(patch.get("threads", s.threads or 0)),
             loudness_lufs=float(patch.get("loudness_lufs", s.loudness_lufs)),
-            whisper_model=s.whisper_model,
+            whisper_model=patch.get("whisper_model", "") or s.whisper_model,
             acceleration=patch.get("acceleration", s.acceleration),
             vulkan_adapter=validate_vulkan_adapter(
                 patch.get("vulkan_adapter", s.vulkan_adapter)
