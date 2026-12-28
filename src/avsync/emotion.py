@@ -345,7 +345,7 @@ def analyze_emotions(items: list[dict], hd_labels: list[str | None] | None = Non
 
     # Per-speaker reference medians.
     by_speaker: dict[str, list[AudioFeatures]] = {}
-    for it, f in zip(items, feats):
+    for it, f in zip(items, feats, strict=True):
         by_speaker.setdefault(str(it.get("speaker_id", "SPEAKER_00")), []).append(f)
 
     refs: dict[str, dict] = {}
@@ -358,7 +358,7 @@ def analyze_emotions(items: list[dict], hd_labels: list[str | None] | None = Non
         }
 
     results: list[EmotionResult] = []
-    for i, (it, f) in enumerate(zip(items, feats)):
+    for i, (it, f) in enumerate(zip(items, feats, strict=True)):
         ref = refs.get(str(it.get("speaker_id", "SPEAKER_00")), {})
         result = classify_one(f, ref)
         if hd_labels and i < len(hd_labels) and hd_labels[i]:
