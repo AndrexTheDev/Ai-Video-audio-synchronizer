@@ -370,12 +370,12 @@ def _kokoro_decision_fields(tts, requested: str) -> tuple[dict, bool, bool]:
         and not decision.get("fallback_from")
         and VULKAN_PROVIDER in actual
     )
+    # ``active=false`` can also mean that model initialization failed before
+    # any CPU retry was attempted.  Only the recorded fallback transition is
+    # evidence that the CPU fallback was actually used.
     used_cpu_fallback = bool(
         requested == "vulkan"
-        and (
-            decision.get("fallback_from") == "vulkan"
-            or decision.get("active") is not True
-        )
+        and decision.get("fallback_from") == "vulkan"
     )
     return decision, used_vulkan, used_cpu_fallback
 

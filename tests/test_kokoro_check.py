@@ -143,6 +143,17 @@ def test_kokoro_decision_fields_distinguish_vulkan_session_and_fallback():
     assert used is False
     assert fallback is True
 
+    # An unavailable policy is not proof that a CPU retry ran.  The engine
+    # records fallback_from only after the CPU model has been created.
+    tts.last_decision = {
+        "requested": "vulkan", "active": False,
+        "providers": ["CPUExecutionProvider"],
+        "actual_providers": ["CPUExecutionProvider"],
+    }
+    _, used, fallback = cli._kokoro_decision_fields(tts, "vulkan")
+    assert used is False
+    assert fallback is False
+
 
 def test_kokoro_check_without_pack_fails_cleanly(home):
     code = cli.main(["--kokoro-check", "af_heart"])
