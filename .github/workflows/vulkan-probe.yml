@@ -1,6 +1,12 @@
 name: Vulkan plugin probe (Windows)
 
 on:
+  # A new workflow is dispatchable only after it reaches the default branch.
+  # This narrow push trigger lets the branch prototype run its own probe too.
+  push:
+    paths:
+      - ".github/workflows/vulkan-probe.yml"
+      - "scripts/vulkan_windows_probe.py"
   workflow_dispatch:
     inputs:
       adapter:
