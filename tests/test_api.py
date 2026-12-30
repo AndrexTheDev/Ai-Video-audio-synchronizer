@@ -2,6 +2,8 @@
 
 import threading
 
+import pytest
+
 from avsync.api import Api
 
 
@@ -102,3 +104,150 @@ def test_cancel_downloads_is_independent_of_job_cancellation(tmp_path, monkeypat
     assert download_cancel.is_set()
     assert not job_cancel.is_set()
     api._downloads["thread"].join(2)
+
+
+def test_simultaneous_transcribe_starts_are_serialized(tmp_path, monkeypatch):
+    monkeypatch.setenv("AVSYNC_HOME", str(tmp_path))
+    import avsync.api as api_mod
+
+    video = tmp_path / "input.mp4"
+    video.write_bytes(b"")
+    api = api_mod.Api(demo_mode=True)
+    barrier = threading.Barrier(2)
+    original_build = api._build_config
+
+    def synchronized_build(patch):
+        barrier.wait(timeout=2)
+        return original_build(patch)
+
+    monkeypatch.setattr(api, "_build_config", synchronized_build)
+    release = threading.Event()
+    started = threading.Event()
+    pipelines = []
+
+    class FakePipeline:
+        def __init__(self, progress=None, log=None, cancel=None, hardware=None):
+            del progress, log, cancel, hardware
+            self.finished = threading.Event()
+            pipelines.append(self)
+
+        def transcribe_phase(self, cfg):
+            del cfg
+            started.set()
+            try:
+                if not release.wait(5):
+                    raise RuntimeError("fake pipeline was not released")
+                return object()
+            finally:
+                self.finished.set()
+
+    monkeypatch.setattr(api_mod, "Pipeline", FakePipeline)
+    results = []
+
+    def start():
+        results.append(api.start_transcribe({"video_path": str(video)}))
+
+    threads = [threading.Thread(target=start) for _ in range(2)]
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(2)
+            assert not thread.is_alive()
+        assert started.wait(2)
+        assert sorted(result["ok"] for result in results) == [False, True]
+        assert len(pipelines) == 1
+    finally:
+        release.set()
+        for pipeline in pipelines:
+            assert pipeline.finished.wait(2)
+        if api._thread is not None:
+            api._thread.join(2)
+
+
+@pytest.mark.parametrize("competitor", ["render", "batch"])
+def test_transcribe_cannot_overwrite_competing_job_start(
+    tmp_path, monkeypatch, competitor
+):
+    monkeypatch.setenv("AVSYNC_HOME", str(tmp_path))
+    import avsync.api as api_mod
+
+    video = tmp_path / "input.mp4"
+    video.write_bytes(b"")
+    api = api_mod.Api(demo_mode=True)
+    api.current_job = object()
+    build_entered = threading.Event()
+    release_build = threading.Event()
+    other_started = threading.Event()
+    release_other = threading.Event()
+    original_build = api._build_config
+
+    def blocked_build(patch):
+        build_entered.set()
+        if not release_build.wait(5):
+            raise RuntimeError("test did not release configuration build")
+        return original_build(patch)
+
+    class FakePipeline:
+        calibrations = {}
+
+        def __init__(self, progress=None, log=None, cancel=None, hardware=None):
+            del progress, log, cancel, hardware
+
+        def transcribe_phase(self, cfg):
+            del cfg
+            return object()
+
+        def render_phase(self, job):
+            del job
+            other_started.set()
+            if not release_other.wait(5):
+                raise RuntimeError("test did not release render")
+            return "out.mp4"
+
+    class FakeBatchRunner:
+        calibrations = {}
+
+        def __init__(self, *args, **kwargs):
+            del args, kwargs
+
+        def run(self):
+            other_started.set()
+            if not release_other.wait(5):
+                raise RuntimeError("test did not release batch")
+            return []
+
+        def count(self, status):
+            del status
+            return 0
+
+    monkeypatch.setattr(api, "_build_config", blocked_build)
+    monkeypatch.setattr(api_mod, "Pipeline", FakePipeline)
+    monkeypatch.setattr(api_mod, "BatchRunner", FakeBatchRunner)
+    transcribe_results = []
+    transcribe_thread = threading.Thread(
+        target=lambda: transcribe_results.append(
+            api.start_transcribe({"video_path": str(video)})
+        )
+    )
+    other_thread = None
+    transcribe_thread.start()
+    try:
+        assert build_entered.wait(2)
+        if competitor == "render":
+            other_result = api.render()
+        else:
+            other_result = api.start_batch(["/v/other.mp4"], {})
+        assert other_result["ok"] is True
+        assert other_started.wait(2)
+        other_thread = api._thread
+        release_build.set()
+        transcribe_thread.join(2)
+        assert not transcribe_thread.is_alive()
+        assert transcribe_results[0]["ok"] is False
+    finally:
+        release_build.set()
+        release_other.set()
+        transcribe_thread.join(2)
+        if other_thread is not None:
+            other_thread.join(2)

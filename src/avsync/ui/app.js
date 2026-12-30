@@ -427,7 +427,17 @@ $("#startBtn").addEventListener("click", async () => {
     emotion_hd: patch.emotion_hd, source_lang: patch.source_lang,
     acceleration: patch.acceleration, vulkan_adapter: patch.vulkan_adapter,
   };
-  callApi("save_settings", { patch: settingsPatch }, [settingsPatch]);
+  let saved;
+  try {
+    saved = await callApi("save_settings", { patch: settingsPatch }, [settingsPatch]);
+  } catch (error) {
+    toast(error.message || "Could not save settings.", true);
+    return;
+  }
+  if (!saved || !saved.ok) {
+    toast((saved && saved.error) || "Could not save settings.", true);
+    return;
+  }
   $("#jobPanel").classList.remove("hidden");
   $("#jobTitle").textContent = "Transcribing…";
   buildStepper();
@@ -518,8 +528,24 @@ async function pollBatch() {
 
 $("#batchStartBtn").addEventListener("click", async () => {
   if (!batchPaths.length || batchTimer) return;
-  const patch = currentConfigPatch();
-  callApi("save_settings", { patch }, [patch]);
+  let patch;
+  try {
+    patch = currentConfigPatch();
+  } catch (error) {
+    toast(error.message, true);
+    return;
+  }
+  let saved;
+  try {
+    saved = await callApi("save_settings", { patch }, [patch]);
+  } catch (error) {
+    toast(error.message || "Could not save settings.", true);
+    return;
+  }
+  if (!saved || !saved.ok) {
+    toast((saved && saved.error) || "Could not save settings.", true);
+    return;
+  }
   Object.keys(batchStatuses).forEach((k) => delete batchStatuses[k]);
   const r = await callApi("start_batch", { video_paths: batchPaths, config_patch: patch },
     [batchPaths, patch]);
@@ -732,21 +758,38 @@ async function refreshBoot() {
   updateEmotionHdState();
   updateDirectmlState();
 }
-function downloadOne(id) {
-  callApi("download_component", { component_id: id, ctx_patch: {} }, [id, {}]);
+async function downloadOne(id) {
+  let started;
+  try {
+    started = await callApi("download_component", { component_id: id, ctx_patch: {} }, [id, {}]);
+  } catch (error) {
+    toast(error.message || "Could not start download.", true);
+    return;
+  }
+  if (!started || !started.ok) {
+    toast((started && started.error) || "Could not start download.", true);
+    return;
+  }
   if (modelDlTimer) clearInterval(modelDlTimer);
   modelDlTimer = setInterval(async () => {
-    const r = await callApi("get_download_status");
-    const items = (r && r.items) || {};
-    const it = items[id];
-    const row = document.querySelector(`[data-comp="${CSS.escape(id)}"] .dl-msg`);
-    if (row && it) row.textContent = it.message || "";
-    if (r && !r.running && r.results) {
+    try {
+      const r = await callApi("get_download_status");
+      if (!r || !r.ok) throw new Error((r && r.error) || "Could not read download status.");
+      const items = r.items || {};
+      const it = items[id];
+      const row = document.querySelector(`[data-comp="${CSS.escape(id)}"] .dl-msg`);
+      if (row && it) row.textContent = it.message || "";
+      if (!r.running && r.results) {
+        clearInterval(modelDlTimer); modelDlTimer = null;
+        const res = r.results[id] || r.results._fatal;
+        if (!res) toast(`Download finished without a result for ${id}.`, true);
+        else if (!res.ok) toast(`Download failed: ${res.error}`, true);
+        else toast("Downloaded ✓");
+        await refreshBoot();
+      }
+    } catch (error) {
       clearInterval(modelDlTimer); modelDlTimer = null;
-      const res = r.results[id];
-      if (res && !res.ok) toast(`Download failed: ${res.error}`, true);
-      else toast("Downloaded ✓");
-      refreshBoot();
+      toast(error.message || "Download status failed.", true);
     }
   }, 700);
 }
@@ -838,6 +881,28 @@ function updateWizSummary() {
   if (!el) return;
   el.textContent = wizard.step === 4 ? "" : `Total download: ~${fmtSize(selectedTotalMb())} · one time, then 100% offline`;
 }
+async function startWizardDownloads(ids) {
+  const fail = (message) => {
+    wizard.started = false;
+    const next = $("#wizNext");
+    next.disabled = false;
+    next.textContent = "Retry download →";
+    toast(message || "Could not start downloads.", true);
+  };
+  try {
+    const r = await callApi("start_downloads",
+      { component_ids: ids, ctx_patch: { target_lang: wizard.target, profile: wizard.profile } },
+      [ids, { target_lang: wizard.target, profile: wizard.profile }]);
+    if (!r || !r.ok) {
+      fail(r && r.error);
+      return;
+    }
+    startWizPoll();
+  } catch (error) {
+    fail(error.message || "Could not start downloads.");
+  }
+}
+
 function renderWizard() {
   const step = wizard.step;
   $("#wizTitle").textContent = WIZ_TITLES[step];
@@ -916,12 +981,9 @@ function renderWizard() {
       wizard.started = true;
       const ids = (BOOT.components || []).filter((c) => c.locked || wizard.selections.has(c.id)).map((c) => c.id);
       wizard.downloadIds = ids;
-      callApi("start_downloads",
-        { component_ids: ids, ctx_patch: { target_lang: wizard.target, profile: wizard.profile } },
-        [ids, { target_lang: wizard.target, profile: wizard.profile }]);
       // re-render rows now that ids are known (first paint used previous list)
       renderWizardDownloads();
-      startWizPoll();
+      startWizardDownloads(ids);
     } else {
       renderWizardDownloads();
       startWizPoll();
@@ -947,34 +1009,39 @@ function renderWizardDownloads() {
 function startWizPoll() {
   stopWizPoll();
   wizDlTimer = setInterval(async () => {
-    const r = await callApi("get_download_status");
-    if (!r || !r.ok) return;
-    const items = r.items || {};
-    for (const id of wizard.downloadIds) {
-      const row = document.querySelector(`#wizDownloads [data-dl="${CSS.escape(id)}"]`);
-      if (!row) continue;
-      const it = items[id];
-      const msg = row.querySelector(".dl-msg");
-      const bar = row.querySelector(".mini-progress > div");
-      const err = row.querySelector(".err");
-      if (it) {
-        if (it.frac != null) bar.style.width = Math.round(it.frac * 100) + "%";
-        else if (bar.style.width === "0%") bar.style.width = "45%";
-        msg.textContent = it.message || "";
+    try {
+      const r = await callApi("get_download_status");
+      if (!r || !r.ok) throw new Error((r && r.error) || "Could not read download status.");
+      const items = r.items || {};
+      for (const id of wizard.downloadIds) {
+        const row = document.querySelector(`#wizDownloads [data-dl="${CSS.escape(id)}"]`);
+        if (!row) continue;
+        const it = items[id];
+        const msg = row.querySelector(".dl-msg");
+        const bar = row.querySelector(".mini-progress > div");
+        const err = row.querySelector(".err");
+        if (it) {
+          if (it.frac != null) bar.style.width = Math.round(it.frac * 100) + "%";
+          else if (bar.style.width === "0%") bar.style.width = "45%";
+          msg.textContent = it.message || "";
+        }
+        if (r.results && r.results[id]) {
+          const res = r.results[id];
+          if (res.ok) { bar.style.width = "100%"; msg.textContent = "✓ done"; }
+          else { err.textContent = res.error || "failed"; msg.textContent = "failed — you can retry in Models"; bar.style.width = "100%"; bar.style.background = "var(--danger)"; }
+        }
       }
-      if (r.results && r.results[id]) {
-        const res = r.results[id];
-        if (res.ok) { bar.style.width = "100%"; msg.textContent = "✓ done"; }
-        else { err.textContent = res.error || "failed"; msg.textContent = "failed — you can retry in Models"; bar.style.width = "100%"; bar.style.background = "var(--danger)"; }
+      if (!r.running && r.results) {
+        stopWizPoll();
+        const failed = Object.values(r.results).filter((x) => !x.ok).length;
+        const next = $("#wizNext");
+        next.disabled = false;
+        next.textContent = failed ? "Finish anyway (retry later in Models) →" : "Finish 🎉";
+        $("#wizSummary").textContent = failed ? `${failed} item(s) failed — everything else is ready.` : "All components ready ✓";
       }
-    }
-    if (!r.running && r.results) {
+    } catch (error) {
       stopWizPoll();
-      const failed = Object.values(r.results).filter((x) => !x.ok).length;
-      const next = $("#wizNext");
-      next.disabled = false;
-      next.textContent = failed ? "Finish anyway (retry later in Models) →" : "Finish 🎉";
-      $("#wizSummary").textContent = failed ? `${failed} item(s) failed — everything else is ready.` : "All components ready ✓";
+      toast(error.message || "Download status failed.", true);
     }
   }, 700);
 }
@@ -985,6 +1052,10 @@ $("#wizBack").addEventListener("click", () => {
 });
 $("#wizNext").addEventListener("click", async () => {
   if (wizard.step === 4) {
+    if (!wizard.started) {
+      renderWizard();
+      return;
+    }
     const r = await callApi("get_download_status");
     if (r && r.running) return;
     await callApi("finish_first_run");
