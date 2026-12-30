@@ -47,7 +47,8 @@ class Api:
         self._hardware = detect_hardware()
         self._recommendation = recommend_for(self._hardware.ram_total_mb, self._hardware.cpu_cores_logical)
         self._state = config.load_state()
-        self._cancel = threading.Event()
+        self._cancel = threading.Event()  # pipeline and batch cancellation
+        self._download_cancel = threading.Event()
         self._thread: threading.Thread | None = None
         self._status: dict = {
             "running": False, "stage": "idle", "progress": 0.0, "message": "",
@@ -243,7 +244,7 @@ class Api:
                     self._downloads["items"][cid] = {"frac": frac, "message": msg}
 
                 def _run():
-                    manager = catalog.DownloadManager(progress=_progress, cancel=self._cancel)
+                    manager = catalog.DownloadManager(progress=_progress, cancel=self._download_cancel)
                     try:
                         results = manager.run_plan(ctx, ids)
                     except Exception as exc:
@@ -251,7 +252,7 @@ class Api:
                     self._downloads["results"] = results
                     self._downloads["running"] = False
 
-                self._cancel = threading.Event()
+                self._download_cancel = threading.Event()
                 thread = threading.Thread(target=_run, daemon=True)
                 self._downloads["thread"] = thread
                 thread.start()
@@ -277,7 +278,8 @@ class Api:
             return _err(exc)
 
     def cancel_downloads(self) -> dict:
-        self._cancel.set()
+        with self._download_lock:
+            self._download_cancel.set()
         return {"ok": True}
 
     # ------------------------------------------------------------------
