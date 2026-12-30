@@ -54,6 +54,7 @@ class Api:
             "log": [], "error": "", "phase": "", "output_path": "",
         }
         self._downloads: dict = {"running": False, "items": {}, "results": None}
+        self._download_lock = threading.Lock()
         self._batch_items: list[dict] = []
         self._batch_running = False
         self.current_job: JobData | None = None
@@ -226,31 +227,34 @@ class Api:
     # ------------------------------------------------------------------
     def start_downloads(self, component_ids: list | None = None, ctx_patch: dict | None = None) -> dict:
         try:
-            ctx_patch = ctx_patch or {}
-            if "target_lang" in ctx_patch:
-                self.settings.target_lang = ctx_patch["target_lang"]
-            if "profile" in ctx_patch:
-                self.settings.profile = ctx_patch["profile"]
-            ctx = self._ctx(ctx_patch)
-            ids = list(component_ids or [])
-            self._downloads = {"running": True, "items": {}, "results": None}
+            with self._download_lock:
+                if self._downloads.get("running"):
+                    return {"ok": False, "error": "A download is already running."}
+                ctx_patch = ctx_patch or {}
+                if "target_lang" in ctx_patch:
+                    self.settings.target_lang = ctx_patch["target_lang"]
+                if "profile" in ctx_patch:
+                    self.settings.profile = ctx_patch["profile"]
+                ctx = self._ctx(ctx_patch)
+                ids = list(component_ids or [])
+                self._downloads = {"running": True, "items": {}, "results": None}
 
-            def _progress(cid, frac, msg):
-                self._downloads["items"][cid] = {"frac": frac, "message": msg}
+                def _progress(cid, frac, msg):
+                    self._downloads["items"][cid] = {"frac": frac, "message": msg}
 
-            def _run():
-                manager = catalog.DownloadManager(progress=_progress, cancel=self._cancel)
-                try:
-                    results = manager.run_plan(ctx, ids)
-                except Exception as exc:
-                    results = {"_fatal": {"ok": False, "error": str(exc)}}
-                self._downloads["results"] = results
-                self._downloads["running"] = False
+                def _run():
+                    manager = catalog.DownloadManager(progress=_progress, cancel=self._cancel)
+                    try:
+                        results = manager.run_plan(ctx, ids)
+                    except Exception as exc:
+                        results = {"_fatal": {"ok": False, "error": str(exc)}}
+                    self._downloads["results"] = results
+                    self._downloads["running"] = False
 
-            self._cancel = threading.Event()
-            thread = threading.Thread(target=_run, daemon=True)
-            thread.start()
-            self._downloads["thread"] = thread
+                self._cancel = threading.Event()
+                thread = threading.Thread(target=_run, daemon=True)
+                self._downloads["thread"] = thread
+                thread.start()
             return {"ok": True, "ids": ids}
         except Exception as exc:
             return _err(exc)
