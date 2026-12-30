@@ -25,3 +25,51 @@ def test_profile_cards_keep_saving_after_rerender():
     # Re-rendering must retain the handler that persists every selection.
     assert "paintCreateProfiles();" in init_source
     assert 'renderProfileCards($("#profileCards"), selectedProfile, (x) => { selectedProfile = x; });' not in init_source
+
+
+def test_job_start_handlers_wait_for_settings_and_stop_on_save_error():
+    source = (
+        Path(__file__).resolve().parents[1] / "src" / "avsync" / "ui" / "app.js"
+    ).read_text(encoding="utf-8")
+    start = source.split('$("#startBtn").addEventListener', 1)[1].split(
+        '$("#cancelBtn")', 1
+    )[0]
+    batch = source.split('$("#batchStartBtn").addEventListener', 1)[1].split(
+        '$("#batchCancelBtn")', 1
+    )[0]
+
+    for block, method in ((start, "start_transcribe"), (batch, "start_batch")):
+        save = 'saved = await callApi("save_settings"'
+        assert save in block
+        assert "if (!saved || !saved.ok)" in block
+        assert block.index(save) < block.index(f'callApi("{method}"')
+
+
+def test_download_starts_check_errors_before_starting_polling():
+    source = (
+        Path(__file__).resolve().parents[1] / "src" / "avsync" / "ui" / "app.js"
+    ).read_text(encoding="utf-8")
+    models = source.split("function downloadOne(id)", 1)[1].split(
+        "/* ================= settings", 1
+    )[0]
+    assert 'started = await callApi("download_component"' in models
+    assert "if (!started || !started.ok)" in models
+    assert models.index('started = await callApi("download_component"') < models.index(
+        "modelDlTimer = setInterval"
+    )
+    assert "if (!r || !r.ok) throw new Error" in models
+    assert "r.results[id] || r.results._fatal" in models
+
+    wizard = source.split("async function startWizardDownloads(ids)", 1)[1].split(
+        "function renderWizard()", 1
+    )[0]
+    assert 'const r = await callApi("start_downloads"' in wizard
+    assert "if (!r || !r.ok)" in wizard
+    assert wizard.index('const r = await callApi("start_downloads"') < wizard.index(
+        "startWizPoll()"
+    )
+    assert 'next.textContent = "Retry download →"' in wizard
+    wizard_poll = source.split("function startWizPoll()", 1)[1].split(
+        "function stopWizPoll()", 1
+    )[0]
+    assert "catch (error)" in wizard_poll

@@ -49,6 +49,7 @@ class Api:
         self._state = config.load_state()
         self._cancel = threading.Event()  # pipeline and batch cancellation
         self._download_cancel = threading.Event()
+        self._job_lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._status: dict = {
             "running": False, "stage": "idle", "progress": 0.0, "message": "",
@@ -364,14 +365,18 @@ class Api:
             cfg = self._build_config(config_patch or {})
             if not cfg.video_path:
                 return {"ok": False, "error": "Please choose a video file first."}
-            self._cancel = threading.Event()
-            self._status = {"running": True, "stage": "extract", "progress": 0.0,
-                            "message": "Starting…", "log": [], "error": "",
-                            "phase": "transcribe", "output_path": ""}
+            with self._job_lock:
+                if self._status.get("running"):
+                    return {"ok": False, "error": "A job is already running."}
+                cancel = threading.Event()
+                self._cancel = cancel
+                self._status = {"running": True, "stage": "extract", "progress": 0.0,
+                                "message": "Starting…", "log": [], "error": "",
+                                "phase": "transcribe", "output_path": ""}
 
             def _run():
                 pipeline = Pipeline(progress=self._on_progress, log=self._push_log,
-                                      cancel=self._cancel, hardware=self._hardware)
+                                      cancel=cancel, hardware=self._hardware)
                 try:
                     job = pipeline.transcribe_phase(cfg)
                     self.current_job = job
@@ -395,18 +400,20 @@ class Api:
 
     def render(self) -> dict:
         try:
-            if self.current_job is None:
-                return {"ok": False, "error": "No project loaded. Transcribe a video first."}
-            if self._status.get("running"):
-                return {"ok": False, "error": "A job is already running."}
-            job = self.current_job
-            self._cancel = threading.Event()
-            self._status.update({"running": True, "stage": "tts", "progress": 0.75,
-                                 "phase": "render", "error": "", "message": "Rendering…"})
+            with self._job_lock:
+                if self.current_job is None:
+                    return {"ok": False, "error": "No project loaded. Transcribe a video first."}
+                if self._status.get("running"):
+                    return {"ok": False, "error": "A job is already running."}
+                job = self.current_job
+                cancel = threading.Event()
+                self._cancel = cancel
+                self._status.update({"running": True, "stage": "tts", "progress": 0.75,
+                                     "phase": "render", "error": "", "message": "Rendering…"})
 
             def _run():
                 pipeline = Pipeline(progress=self._on_progress, log=self._push_log,
-                                      cancel=self._cancel, hardware=self._hardware)
+                                      cancel=cancel, hardware=self._hardware)
                 try:
                     out = pipeline.render_phase(job)
                     if pipeline.calibrations:
@@ -439,7 +446,8 @@ class Api:
         return {"ok": True, "status": dict(self._status), "has_job": self.current_job is not None}
 
     def cancel_job(self) -> dict:
-        self._cancel.set()
+        with self._job_lock:
+            self._cancel.set()
         return {"ok": True}
 
     # ------------------------------------------------------------------
@@ -456,12 +464,16 @@ class Api:
             if "vulkan_adapter" in patch:
                 patch["vulkan_adapter"] = validate_vulkan_adapter(patch["vulkan_adapter"])
             items = [BatchItem(video_path=p) for p in paths]
-            self._cancel = threading.Event()
-            self._batch_running = True
-            self._batch_items = [it.to_dict() for it in items]
-            self._status.update({"running": True, "stage": "batch", "progress": 0.0,
-                                 "phase": "batch", "error": "",
-                                 "message": f"Batch: 0/{len(items)} done", "output_path": ""})
+            with self._job_lock:
+                if self._status.get("running"):
+                    return {"ok": False, "error": "A job is already running."}
+                cancel = threading.Event()
+                self._cancel = cancel
+                self._batch_running = True
+                self._batch_items = [it.to_dict() for it in items]
+                self._status.update({"running": True, "stage": "batch", "progress": 0.0,
+                                     "phase": "batch", "error": "",
+                                     "message": f"Batch: 0/{len(items)} done", "output_path": ""})
 
             def _on_update(item: BatchItem) -> None:
                 self._batch_items = [it.to_dict() for it in items]
@@ -481,9 +493,9 @@ class Api:
                     ),
                     make_pipeline=lambda: Pipeline(
                         progress=self._on_progress, log=self._push_log,
-                        cancel=self._cancel, hardware=self._hardware,
+                        cancel=cancel, hardware=self._hardware,
                     ),
-                    cancel=self._cancel,
+                    cancel=cancel,
                     on_update=_on_update,
                 )
                 try:
