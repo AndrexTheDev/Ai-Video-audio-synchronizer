@@ -106,6 +106,50 @@ def test_cancel_downloads_is_independent_of_job_cancellation(tmp_path, monkeypat
     api._downloads["thread"].join(2)
 
 
+def test_concurrent_settings_saves_do_not_lose_patches(tmp_path, monkeypatch):
+    monkeypatch.setenv("AVSYNC_HOME", str(tmp_path))
+    import avsync.api as api_mod
+
+    api = api_mod.Api(demo_mode=True)
+    start = threading.Barrier(3)
+    profile_write_done = threading.Event()
+    original_save = api_mod.config.save_settings
+
+    def synchronized_save(settings):
+        if threading.current_thread().name == "target":
+            # Before locking, let the stale target write land last on disk.
+            # After locking, this timeout only covers the serialized first writer.
+            profile_write_done.wait(timeout=1)
+        original_save(settings)
+        if threading.current_thread().name == "profile":
+            profile_write_done.set()
+
+    monkeypatch.setattr(api_mod.config, "save_settings", synchronized_save)
+    results = []
+
+    def save(patch):
+        start.wait(timeout=2)
+        results.append(api.save_settings(patch))
+
+    threads = [
+        threading.Thread(target=save, args=({"target_lang": "de"},), name="target"),
+        threading.Thread(target=save, args=({"profile": "quality"},), name="profile"),
+    ]
+    for thread in threads:
+        thread.start()
+    start.wait(timeout=2)
+    for thread in threads:
+        thread.join(3)
+        assert not thread.is_alive()
+
+    assert all(result["ok"] for result in results)
+    live = api.settings.to_dict()
+    disk = api_mod.config.load_settings().to_dict()
+    for settings in (live, disk):
+        assert settings["target_lang"] == "de"
+        assert settings["profile"] == "quality"
+
+
 def test_finish_first_run_does_not_mark_done_when_settings_save_fails(
     tmp_path, monkeypatch
 ):
