@@ -106,6 +106,25 @@ def test_cancel_downloads_is_independent_of_job_cancellation(tmp_path, monkeypat
     api._downloads["thread"].join(2)
 
 
+def test_finish_first_run_does_not_mark_done_when_settings_save_fails(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("AVSYNC_HOME", str(tmp_path))
+    import avsync.api as api_mod
+
+    api = api_mod.Api(demo_mode=True)
+
+    def fail_settings_save(settings):
+        del settings
+        raise OSError("disk full")
+
+    monkeypatch.setattr(api_mod.config, "save_settings", fail_settings_save)
+    result = api.finish_first_run()
+
+    assert result["ok"] is False
+    assert api_mod.config.load_state().done is False
+
+
 def test_simultaneous_transcribe_starts_are_serialized(tmp_path, monkeypatch):
     monkeypatch.setenv("AVSYNC_HOME", str(tmp_path))
     import avsync.api as api_mod

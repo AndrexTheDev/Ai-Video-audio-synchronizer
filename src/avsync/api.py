@@ -207,10 +207,11 @@ class Api:
 
     def finish_first_run(self) -> dict:
         try:
-            self._state = config.load_state()
-            self._state.done = True
-            config.save_state(self._state)
+            state = config.load_state()
             config.save_settings(self.settings)
+            state.done = True
+            config.save_state(state)
+            self._state = state
             return {"ok": True}
         except Exception as exc:
             return _err(exc)
