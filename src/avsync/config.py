@@ -242,14 +242,17 @@ def settings_path() -> Path:
 
 
 def load_settings() -> Settings:
+    """Load settings, using defaults only when the file is absent.
+
+    Read and parse errors must reach the caller: silently substituting a
+    default object could make a later finish/reset overwrite known settings.
+    """
     ensure_dirs()
-    p = settings_path()
-    if p.exists():
-        try:
-            return Settings.from_dict(json.loads(p.read_text(encoding="utf-8")))
-        except Exception:
-            pass
-    return Settings()
+    try:
+        raw = settings_path().read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return Settings()
+    return Settings.from_dict(json.loads(raw))
 
 
 def _write_text_atomic(path: Path, text: str) -> None:
@@ -316,14 +319,13 @@ def state_path() -> Path:
 
 
 def load_state() -> FirstRunState:
+    """Load first-run state without hiding read or parse failures."""
     ensure_dirs()
-    p = state_path()
-    if p.exists():
-        try:
-            return FirstRunState.from_dict(json.loads(p.read_text(encoding="utf-8")))
-        except Exception:
-            pass
-    return FirstRunState()
+    try:
+        raw = state_path().read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return FirstRunState()
+    return FirstRunState.from_dict(json.loads(raw))
 
 
 def save_state(state: FirstRunState) -> None:

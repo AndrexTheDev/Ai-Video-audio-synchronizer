@@ -1,5 +1,6 @@
 """Persistence failure-safety tests for settings and first-run state."""
 
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -63,6 +64,24 @@ def test_failed_state_write_preserves_previous_file(tmp_path, monkeypatch):
     assert path.read_bytes() == before
     assert config.load_state().done is True
     assert not list(tmp_path.glob(f".{path.name}.*.tmp"))
+
+
+@pytest.mark.parametrize("loader_name,path_name", [
+    ("load_settings", "config.json"),
+    ("load_state", "state.json"),
+])
+def test_existing_corrupt_json_is_not_silently_replaced_by_defaults(
+    tmp_path, monkeypatch, loader_name, path_name
+):
+    monkeypatch.setenv("AVSYNC_HOME", str(tmp_path))
+    path = tmp_path / path_name
+    path.write_text("{not valid json", encoding="utf-8")
+    loader = getattr(config, loader_name)
+
+    with pytest.raises(json.JSONDecodeError):
+        loader()
+
+    assert path.read_text(encoding="utf-8") == "{not valid json"
 
 
 def test_persistence_lock_excludes_and_releases_across_processes(
