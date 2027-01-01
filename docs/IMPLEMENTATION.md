@@ -44,14 +44,21 @@ Everything user-specific lives in one app-data dir
 `jobs/<timestamp>_<name>/job.json` (resumable projects), `config.json`,
 `state.json` (first-run done + installed components).
 
-Settings and state writes use a same-directory temporary file followed by
-`os.replace()`, so readers never observe a partially written JSON document.
+Settings and state writes use a same-directory temporary file followed by an
+atomic platform replacement, so readers never observe a partially written JSON
+document.
 Read-modify-write transactions combine a reentrant thread lock with an OS
 sidecar-file lock per app-data directory. The stable sidecar coordinates
 separate processes on Unix and Windows even when the JSON files are replaced.
-Atomic visibility and transaction serialization are separate guarantees;
-this does not add `fsync` crash-durability guarantees. All production
-settings/state mutations use `update_settings()`/`update_state()` or the
+Atomic visibility, transaction serialization, and crash durability are
+separate guarantees. Each write flushes the temporary file before replacement;
+POSIX then flushes the parent directory, while Windows uses
+`MoveFileExW(MOVEFILE_WRITE_THROUGH)`. A post-replace flush error triggers a
+best-effort rollback to the previous bytes; save/load paths hold the persistence
+lock so API readers do not observe the intermediate state. If rollback itself
+fails, the error is reported and durability remains uncertain. All production
+settings/state mutations use
+`update_settings()`/`update_state()` or the
 corresponding API transaction: GUI patches and downloads, render and batch
 calibration, single/batch CLI calibration, finish/reset, and
 `mark_component_installed()`. The lower-level `save_settings()`/`save_state()`
@@ -190,7 +197,7 @@ Bundled-vs-downloaded core items are represented honestly in the UI
 
 ## 9. Testing
 
-`python -m pytest -q` — 175 passed with development dependencies installed (core-only: 172 passed, 3 environment-dependent tests skipped); no model downloads:
+`python -m pytest -q` — 179 passed with development dependencies installed (core-only: 176 passed, 3 environment-dependent tests skipped); no model downloads:
 
 * emotion: synthetic loud/fast (→happy/angry, arousal>0.72), quiet/slow
   monotone (→sad), at-reference (→neutral), short high question

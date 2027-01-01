@@ -247,37 +247,146 @@ def load_settings() -> Settings:
     Read and parse errors must reach the caller: silently substituting a
     default object could make a later finish/reset overwrite known settings.
     """
-    ensure_dirs()
+    with persistence_lock():
+        ensure_dirs()
+        try:
+            raw = settings_path().read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return Settings()
+        return Settings.from_dict(json.loads(raw))
+
+
+def _fsync_file(path: Path) -> None:
+    """Flush a file's contents and metadata to stable storage."""
+    fd = os.open(path, os.O_RDWR)
     try:
-        raw = settings_path().read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return Settings()
-    return Settings.from_dict(json.loads(raw))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _fsync_directory(path: Path) -> None:
+    """Flush a directory entry after a POSIX rename.
+
+    Windows uses ``MoveFileExW(MOVEFILE_WRITE_THROUGH)`` in ``_replace_file``
+    instead of a directory handle, so there is no directory operation here.
+    """
+    if os.name == "nt":
+        return
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    fd = os.open(path, flags)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _replace_file(source: Path, destination: Path) -> None:
+    """Atomically replace a file, requesting durability on Windows."""
+    if os.name != "nt":
+        os.replace(source, destination)
+        return
+
+    # MOVEFILE_WRITE_THROUGH makes MoveFileExW return only after the move has
+    # been flushed to disk.  It must be combined with REPLACE_EXISTING.  Keep
+    # the temporary file on the same volume (the caller uses the same directory)
+    # so this remains an atomic namespace operation rather than a copy.
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    move_file_ex = kernel32.MoveFileExW
+    move_file_ex.argtypes = [
+        wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+    ]
+    move_file_ex.restype = wintypes.BOOL
+    movefile_replace_existing = 0x00000001
+    movefile_write_through = 0x00000008
+    if not move_file_ex(
+        str(source), str(destination),
+        movefile_replace_existing | movefile_write_through,
+    ):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
+def _restore_file(path: Path, previous: bytes | None) -> None:
+    """Restore the visible previous bytes after a post-replace flush error."""
+    if previous is None:
+        path.unlink(missing_ok=True)
+    else:
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{path.name}.rollback.", suffix=".tmp", dir=path.parent
+        )
+        os.close(fd)
+        tmp = Path(tmp_name)
+        try:
+            tmp.write_bytes(previous)
+            try:
+                _fsync_file(tmp)
+            except Exception:
+                # The original operation already reported a flush failure.
+                # Restore the visible old bytes even if this best-effort flush
+                # cannot complete; do not leave the new state in their place.
+                pass
+            _replace_file(tmp, path)
+        finally:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+    try:
+        _fsync_directory(path.parent)
+    except Exception:
+        # Do not mask the original error with a second directory-flush error.
+        pass
 
 
 def _write_text_atomic(path: Path, text: str) -> None:
-    """Replace a text file without exposing a partially written new version.
+    """Write and durably replace a text file without partial visibility.
 
-    The temporary file must be in the destination directory so that the
-    replacement stays on one filesystem.  A failed write or replace leaves the
-    previous destination untouched and removes the temporary file when possible.
-    This provides atomic visibility, not a read-modify-write transaction; callers
-    still need to serialize updates that depend on the previous contents.
+    The temporary file is in the destination directory, so replacement stays
+    on one filesystem.  Its contents are flushed before replacement; POSIX
+    then flushes the parent directory, while Windows uses a write-through
+    move.  A write/flush/replace failure before replacement leaves the previous
+    destination untouched and removes the temporary file when possible.  A
+    post-replace flush failure triggers a best-effort rollback to the previous
+    bytes; callers must hold the persistence lock for reader isolation.
+    Atomic visibility, transaction serialization, and crash durability are
+    separate properties; callers still need to serialize read-modify-write
+    updates.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        previous = path.read_bytes()
+    except FileNotFoundError:
+        previous = None
     fd, tmp_name = tempfile.mkstemp(
         prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
     )
     os.close(fd)
     tmp = Path(tmp_name)
+    replaced = False
     try:
         tmp.write_text(text, encoding="utf-8")
-        os.replace(tmp, path)
+        _fsync_file(tmp)
+        _replace_file(tmp, path)
+        replaced = True
+        _fsync_directory(path.parent)
+    except Exception as write_error:
+        if replaced:
+            try:
+                _restore_file(path, previous)
+            except Exception as rollback_error:
+                raise RuntimeError(
+                    f"atomic write failed and rollback failed: {rollback_error}"
+                ) from write_error
+        raise
     finally:
         try:
             tmp.unlink(missing_ok=True)
         except OSError:
-            # Preserve the original write/replace exception if cleanup fails.
+            # Preserve the original write/flush/replace exception if cleanup
+            # fails.  Once replacement has happened, its error is not hidden.
             pass
 
 
@@ -320,12 +429,13 @@ def state_path() -> Path:
 
 def load_state() -> FirstRunState:
     """Load first-run state without hiding read or parse failures."""
-    ensure_dirs()
-    try:
-        raw = state_path().read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return FirstRunState()
-    return FirstRunState.from_dict(json.loads(raw))
+    with persistence_lock():
+        ensure_dirs()
+        try:
+            raw = state_path().read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return FirstRunState()
+        return FirstRunState.from_dict(json.loads(raw))
 
 
 def save_state(state: FirstRunState) -> None:
