@@ -84,6 +84,51 @@ def test_existing_corrupt_json_is_not_silently_replaced_by_defaults(
     assert path.read_text(encoding="utf-8") == "{not valid json"
 
 
+def test_atomic_write_orders_file_flush_replace_and_directory_flush(
+    tmp_path, monkeypatch
+):
+    events = []
+    real_replace = os.replace
+    monkeypatch.setattr(
+        config, "_fsync_file", lambda path: events.append("file"), raising=False
+    )
+
+    def replace(source, destination):
+        events.append("replace")
+        real_replace(source, destination)
+
+    monkeypatch.setattr(config, "_replace_file", replace, raising=False)
+    monkeypatch.setattr(
+        config, "_fsync_directory", lambda path: events.append("directory"),
+        raising=False,
+    )
+    target = tmp_path / "settings.json"
+
+    config._write_text_atomic(target, "new")
+
+    assert events == ["file", "replace", "directory"]
+    assert target.read_text(encoding="utf-8") == "new"
+
+
+def test_failed_temp_fsync_preserves_previous_file(tmp_path, monkeypatch):
+    monkeypatch.setenv("AVSYNC_HOME", str(tmp_path))
+    config.save_settings(config.Settings(target_lang="en"))
+    path = config.settings_path()
+    before = path.read_bytes()
+
+    def fail_fsync(fd):
+        del fd
+        raise OSError("fsync failed")
+
+    monkeypatch.setattr(config.os, "fsync", fail_fsync)
+    with pytest.raises(OSError, match="fsync failed"):
+        config.save_settings(config.Settings(target_lang="de"))
+
+    assert path.read_bytes() == before
+    assert config.load_settings().target_lang == "en"
+    assert not list(tmp_path.glob(f".{path.name}.*.tmp"))
+
+
 def test_persistence_lock_excludes_and_releases_across_processes(
     tmp_path, monkeypatch
 ):

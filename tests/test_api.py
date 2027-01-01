@@ -401,6 +401,67 @@ def test_reset_read_failure_preserves_live_disk_and_bootstrap_state(
     assert set(config.load_state().installed) == {"existing"}
 
 
+def test_reset_directory_fsync_failure_rolls_back_state(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("AVSYNC_HOME", str(tmp_path))
+    import avsync.api as api_mod
+
+    config = api_mod.config
+    config.save_state(config.FirstRunState(done=True))
+    api = api_mod.Api(demo_mode=True)
+    real_fsync_directory = config._fsync_directory
+    failed = False
+
+    def fail_directory_fsync_once(path):
+        nonlocal failed
+        if not failed:
+            failed = True
+            raise OSError("directory fsync failed")
+        return real_fsync_directory(path)
+
+    monkeypatch.setattr(config, "_fsync_directory", fail_directory_fsync_once)
+    result = api.reset_first_run()
+
+    assert result["ok"] is False
+    assert failed is True
+    assert api._state.done is True
+    assert config.load_state().done is True
+    assert api.get_bootstrap()["first_run_done"] is True
+
+
+def test_finish_directory_fsync_failure_rolls_back_done_and_keeps_settings(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("AVSYNC_HOME", str(tmp_path))
+    import avsync.api as api_mod
+
+    config = api_mod.config
+    config.save_settings(config.Settings(target_lang="en"))
+    config.save_state(config.FirstRunState(done=False))
+    api = api_mod.Api(demo_mode=True)
+    api.settings.target_lang = "fr"
+    real_fsync_directory = config._fsync_directory
+    calls = 0
+
+    def fail_state_fsync(path):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise OSError("directory fsync failed")
+        return real_fsync_directory(path)
+
+    monkeypatch.setattr(config, "_fsync_directory", fail_state_fsync)
+    result = api.finish_first_run()
+
+    assert result["ok"] is False
+    assert calls >= 2
+    assert api._state.done is False
+    assert config.load_state().done is False
+    assert config.load_settings().target_lang == "fr"
+    assert api.get_bootstrap()["first_run_done"] is False
+
+
 def test_failed_reset_preserves_live_and_disk_first_run_state(tmp_path, monkeypatch):
     monkeypatch.setenv("AVSYNC_HOME", str(tmp_path))
     import avsync.api as api_mod
