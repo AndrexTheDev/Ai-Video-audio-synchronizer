@@ -12,11 +12,13 @@ Override with the AVSYNC_HOME environment variable (used by tests/dev).
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import sys
 import tempfile
 import threading
+import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -39,22 +41,124 @@ def app_data_dir() -> Path:
     return base / "avsync"
 
 
+class _OSFileLock:
+    """Exclusive OS lock on a stable sidecar file."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self._handle = None
+
+    def acquire(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        handle = open(self.path, "a+b")
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                # Windows locks a byte range, so ensure the sidecar has a byte.
+                handle.seek(0, os.SEEK_END)
+                if handle.tell() == 0:
+                    handle.write(b"\0")
+                    handle.flush()
+                handle.seek(0)
+                # LK_LOCK gives up after about ten seconds.  Persistence
+                # transactions should wait for a concurrent writer instead of
+                # failing just because that writer is doing a slow disk flush.
+                retryable = {
+                    errno.EACCES,
+                    errno.EAGAIN,
+                    errno.EINTR,
+                    getattr(errno, "EDEADLK", errno.EACCES),
+                }
+                while True:
+                    try:
+                        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError as exc:
+                        if exc.errno not in retryable:
+                            raise
+                        time.sleep(0.05)
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        except Exception:
+            handle.close()
+            raise
+        self._handle = handle
+
+    def release(self) -> None:
+        handle = self._handle
+        self._handle = None
+        if handle is None:
+            return
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        finally:
+            handle.close()
+
+
+class _PersistenceLock:
+    """Reentrant thread lock combined with an OS file lock."""
+
+    def __init__(self, path: Path):
+        self._thread_lock = threading.RLock()
+        self._file_lock = _OSFileLock(path)
+        self._depth = 0
+
+    def __enter__(self):
+        self._thread_lock.acquire()
+        try:
+            if self._depth == 0:
+                self._file_lock.acquire()
+            self._depth += 1
+        except Exception:
+            if self._depth == 0:
+                self._thread_lock.release()
+            raise
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        try:
+            self._depth -= 1
+            if self._depth == 0:
+                self._file_lock.release()
+        except Exception:
+            # Do not hide an exception from the protected operation.  Closing
+            # the handle in _OSFileLock.release still releases the OS lock.
+            if exc_type is None:
+                raise
+        finally:
+            self._thread_lock.release()
+        return False
+
+
 _LOCKS_GUARD = threading.Lock()
 _PERSISTENCE_LOCKS = {}
 
 
 def persistence_lock():
-    """Return the reentrant lock shared by one app-data directory in this process.
+    """Return a reentrant thread + OS lock for one app-data directory.
 
-    This coordinates threads and Api instances in one process.  It does not
-    coordinate separate operating-system processes; that requires an OS file
-    lock around the same read-modify-write transaction.
+    The sidecar lock remains valid when config.json or state.json is replaced
+    atomically, and coordinates both threads and separate OS processes.
     """
-    key = str(app_data_dir().resolve())
+    directory = app_data_dir().resolve()
+    # normcase prevents two differently-cased Windows paths from creating
+    # independent in-process lock objects for the same sidecar file.
+    key = os.path.normcase(str(directory))
     with _LOCKS_GUARD:
         lock = _PERSISTENCE_LOCKS.get(key)
         if lock is None:
-            lock = threading.RLock()
+            lock = _PersistenceLock(directory / ".persistence.lock")
             _PERSISTENCE_LOCKS[key] = lock
         return lock
 
@@ -175,6 +279,7 @@ def _write_text_atomic(path: Path, text: str) -> None:
 
 
 def save_settings(settings: Settings) -> None:
+    """Atomically replace settings; use update_settings for patch merges."""
     with persistence_lock():
         ensure_dirs()
         _write_text_atomic(
@@ -183,7 +288,7 @@ def save_settings(settings: Settings) -> None:
 
 
 def update_settings(mutator) -> Settings:
-    """Load, modify and save settings as one process-local transaction."""
+    """Load, modify and save settings as one thread/OS-process transaction."""
     with persistence_lock():
         current = load_settings()
         updated = mutator(current)
@@ -222,13 +327,14 @@ def load_state() -> FirstRunState:
 
 
 def save_state(state: FirstRunState) -> None:
+    """Atomically replace state; use update_state for read-modify-write merges."""
     with persistence_lock():
         ensure_dirs()
         _write_text_atomic(state_path(), json.dumps(state.to_dict(), indent=2))
 
 
 def update_state(mutator) -> FirstRunState:
-    """Load, modify and save first-run state as one transaction."""
+    """Load, modify and save first-run state as one thread/OS-process transaction."""
     with persistence_lock():
         current = load_state()
         updated = mutator(current)

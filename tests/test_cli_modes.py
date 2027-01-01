@@ -7,6 +7,7 @@ faked here with a stub that writes a real WAV, so the verification logic
 """
 
 import json
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -162,6 +163,103 @@ def test_frozen_noconsole_streams_are_writable(monkeypatch):
     sys.stderr.write("null stderr")
     sys.stdout.flush()
     sys.stderr.flush()
+
+
+def _cli_args(**overrides):
+    values = {
+        "target": "de",
+        "source": "auto",
+        "out": "out.mp4",
+        "profile": "balanced",
+        "background": "voice_only",
+        "acceleration": None,
+        "vulkan_adapter": None,
+        "cli_video": "input.mp4",
+        "cli_videos": ["input.mp4"],
+    }
+    values.update(overrides)
+    return SimpleNamespace(**values)
+
+
+def _competing_settings_patch(current):
+    # Simulate another process/API saving while the CLI render is in flight.
+    current.target_lang = "fr"
+    current.profile = "quality"
+    return current
+
+
+def test_cli_single_calibration_merges_competing_settings(home, monkeypatch):
+    from avsync import config
+
+    config.save_settings(config.Settings(
+        target_lang="en",
+        profile="balanced",
+        calibrated_cps={"old|en": 8.0},
+    ))
+
+    class FakeApi:
+        def __init__(self, demo_mode=False):
+            del demo_mode
+            self.settings = config.load_settings()
+
+    class FakePipeline:
+        def __init__(self, *args, **kwargs):
+            del args, kwargs
+            self.calibrations = {"new|de": 12.5}
+
+        def transcribe_phase(self, cfg):
+            del cfg
+            return SimpleNamespace(segments=[])
+
+        def render_phase(self, job):
+            del job
+            config.update_settings(_competing_settings_patch)
+            return "out.mp4"
+
+    monkeypatch.setattr("avsync.api.Api", FakeApi)
+    monkeypatch.setattr("avsync.pipeline.Pipeline", FakePipeline)
+
+    assert cli._run_cli(_cli_args(), demo=False) == 0
+    saved = config.load_settings()
+    assert (saved.target_lang, saved.profile) == ("fr", "quality")
+    assert saved.calibrated_cps == {"old|en": 8.0, "new|de": 12.5}
+
+
+def test_cli_batch_calibration_merges_competing_settings(home, monkeypatch):
+    from avsync import config
+
+    config.save_settings(config.Settings(
+        target_lang="en",
+        profile="balanced",
+        calibrated_cps={"old|en": 8.0},
+    ))
+
+    class FakeApi:
+        def __init__(self, demo_mode=False):
+            del demo_mode
+            self.settings = config.load_settings()
+
+    class FakeBatchRunner:
+        def __init__(self, items, *args, **kwargs):
+            del args, kwargs
+            self.items = items
+            self.calibrations = {"batch|de": 14.0}
+            self.ok = True
+
+        def run(self):
+            config.update_settings(_competing_settings_patch)
+
+        def count(self, status):
+            return len(self.items) if status == "done" else 0
+
+    monkeypatch.setattr("avsync.api.Api", FakeApi)
+    monkeypatch.setattr("avsync.batch.BatchRunner", FakeBatchRunner)
+
+    args = _cli_args(out="", cli_videos=["a.mp4", "b.mp4"])
+    assert cli._run_cli_batch(args, demo=False) == 0
+    saved = config.load_settings()
+    assert (saved.target_lang, saved.profile) == ("fr", "quality")
+    assert saved.calibrated_cps == {"old|en": 8.0, "batch|de": 14.0}
 
 
 def test_install_component_uses_profile_whisper_model(home, monkeypatch):
