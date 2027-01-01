@@ -223,9 +223,11 @@ class Api:
 
     def reset_first_run(self) -> dict:
         try:
-            self._state = config.load_state()
-            self._state.done = False
-            config.save_state(self._state)
+            with self._settings_lock:
+                state = config.load_state()
+                state.done = False
+                config.save_state(state)
+                self._state = state
             return {"ok": True}
         except Exception as exc:
             return _err(exc)

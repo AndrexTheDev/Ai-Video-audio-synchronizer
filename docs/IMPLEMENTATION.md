@@ -174,7 +174,7 @@ Bundled-vs-downloaded core items are represented honestly in the UI
 
 ## 9. Testing
 
-`python -m pytest -q` — 157 passed with development dependencies installed (core-only: 154 passed, 3 environment-dependent tests skipped); no model downloads:
+`python -m pytest -q` — 159 passed with development dependencies installed (core-only: 156 passed, 3 environment-dependent tests skipped); no model downloads:
 
 * emotion: synthetic loud/fast (→happy/angry, arousal>0.72), quiet/slow
   monotone (→sad), at-reference (→neutral), short high question

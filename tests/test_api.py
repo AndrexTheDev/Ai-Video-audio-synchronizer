@@ -169,6 +169,26 @@ def test_finish_first_run_does_not_mark_done_when_settings_save_fails(
     assert api_mod.config.load_state().done is False
 
 
+def test_failed_reset_preserves_live_and_disk_first_run_state(tmp_path, monkeypatch):
+    monkeypatch.setenv("AVSYNC_HOME", str(tmp_path))
+    import avsync.api as api_mod
+
+    api_mod.config.save_state(api_mod.config.FirstRunState(done=True))
+    api = api_mod.Api(demo_mode=True)
+
+    def fail_state_save(state):
+        del state
+        raise OSError("disk full")
+
+    monkeypatch.setattr(api_mod.config, "save_state", fail_state_save)
+    result = api.reset_first_run()
+
+    assert result["ok"] is False
+    assert api._state.done is True
+    assert api_mod.config.load_state().done is True
+    assert api.get_bootstrap()["first_run_done"] is True
+
+
 def test_simultaneous_transcribe_starts_are_serialized(tmp_path, monkeypatch):
     monkeypatch.setenv("AVSYNC_HOME", str(tmp_path))
     import avsync.api as api_mod
