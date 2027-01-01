@@ -49,6 +49,7 @@ class Api:
         self._state = config.load_state()
         self._cancel = threading.Event()  # pipeline and batch cancellation
         self._download_cancel = threading.Event()
+        self._settings_lock = threading.RLock()
         self._job_lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._status: dict = {
@@ -70,15 +71,16 @@ class Api:
 
     def _ctx(self, patch: dict | None = None) -> catalog.DownloadContext:
         patch = patch or {}
-        profile = patch.get("profile", self.settings.profile)
-        model = patch.get("whisper_model", "") or self.settings.whisper_model \
-            or PROFILE_INFO.get(profile, PROFILE_INFO["balanced"])["whisper_model"]
-        return catalog.DownloadContext(
-            target_lang=patch.get("target_lang", self.settings.target_lang),
-            source_lang=patch.get("source_lang", "en"),
-            profile=profile,
-            whisper_model=model,
-        )
+        with self._settings_lock:
+            profile = patch.get("profile", self.settings.profile)
+            model = patch.get("whisper_model", "") or self.settings.whisper_model \
+                or PROFILE_INFO.get(profile, PROFILE_INFO["balanced"])["whisper_model"]
+            return catalog.DownloadContext(
+                target_lang=patch.get("target_lang", self.settings.target_lang),
+                source_lang=patch.get("source_lang", "en"),
+                profile=profile,
+                whisper_model=model,
+            )
 
     def _push_log(self, msg: str) -> None:
         log = self._status["log"]
@@ -185,33 +187,36 @@ class Api:
 
     def save_settings(self, patch: dict | None = None) -> dict:
         try:
-            patch = patch or {}
-            allowed = set(self.settings.__dataclass_fields__)  # type: ignore[attr-defined]
-            # Validate and apply the whole patch to a copy first.  Otherwise a
-            # later invalid field can leave the live settings different from
-            # the settings actually saved on disk.
-            updated = config.Settings.from_dict(self.settings.to_dict())
-            for k, v in patch.items():
-                if k in allowed:
-                    if k == "acceleration":
-                        v = normalize_acceleration(v)
-                    elif k == "vulkan_adapter":
-                        v = validate_vulkan_adapter(v)
-                    setattr(updated, k, v)
-            config.save_settings(updated)
-            self.settings = updated
-            self._state = config.load_state()
-            return {"ok": True, "settings": self.settings.to_dict()}
+            with self._settings_lock:
+                patch = patch or {}
+                allowed = set(self.settings.__dataclass_fields__)  # type: ignore[attr-defined]
+                # Validate and apply the whole patch to a copy first.  Otherwise a
+                # later invalid field can leave the live settings different from
+                # the settings actually saved on disk.
+                updated = config.Settings.from_dict(self.settings.to_dict())
+                for k, v in patch.items():
+                    if k in allowed:
+                        if k == "acceleration":
+                            v = normalize_acceleration(v)
+                        elif k == "vulkan_adapter":
+                            v = validate_vulkan_adapter(v)
+                        setattr(updated, k, v)
+                config.save_settings(updated)
+                self.settings = updated
+                self._state = config.load_state()
+                result = {"ok": True, "settings": updated.to_dict()}
+            return result
         except Exception as exc:
             return _err(exc)
 
     def finish_first_run(self) -> dict:
         try:
-            state = config.load_state()
-            config.save_settings(self.settings)
-            state.done = True
-            config.save_state(state)
-            self._state = state
+            with self._settings_lock:
+                state = config.load_state()
+                config.save_settings(self.settings)
+                state.done = True
+                config.save_state(state)
+                self._state = state
             return {"ok": True}
         except Exception as exc:
             return _err(exc)
@@ -234,11 +239,12 @@ class Api:
                 if self._downloads.get("running"):
                     return {"ok": False, "error": "A download is already running."}
                 ctx_patch = ctx_patch or {}
-                if "target_lang" in ctx_patch:
-                    self.settings.target_lang = ctx_patch["target_lang"]
-                if "profile" in ctx_patch:
-                    self.settings.profile = ctx_patch["profile"]
-                ctx = self._ctx(ctx_patch)
+                with self._settings_lock:
+                    if "target_lang" in ctx_patch:
+                        self.settings.target_lang = ctx_patch["target_lang"]
+                    if "profile" in ctx_patch:
+                        self.settings.profile = ctx_patch["profile"]
+                    ctx = self._ctx(ctx_patch)
                 ids = list(component_ids or [])
                 self._downloads = {"running": True, "items": {}, "results": None}
 
@@ -332,7 +338,8 @@ class Api:
             return _err(exc)
 
     def _build_config(self, patch: dict) -> JobConfig:
-        s = self.settings
+        with self._settings_lock:
+            s = config.Settings.from_dict(self.settings.to_dict())
         video = str(patch.get("video_path", ""))
         cfg = JobConfig(
             video_path=video,
@@ -418,10 +425,11 @@ class Api:
                 try:
                     out = pipeline.render_phase(job)
                     if pipeline.calibrations:
-                        merged = dict(self.settings.calibrated_cps or {})
-                        merged.update(pipeline.calibrations)
-                        self.settings.calibrated_cps = merged
-                        config.save_settings(self.settings)
+                        with self._settings_lock:
+                            merged = dict(self.settings.calibrated_cps or {})
+                            merged.update(pipeline.calibrations)
+                            self.settings.calibrated_cps = merged
+                            config.save_settings(self.settings)
                         self._push_log(
                             "Learned speaking rates saved — future translations will fit the timing even better."
                         )
@@ -506,10 +514,11 @@ class Api:
                     self._push_log(f"ERROR: {exc}")
                 finally:
                     if runner.calibrations:
-                        merged = dict(self.settings.calibrated_cps or {})
-                        merged.update(runner.calibrations)
-                        self.settings.calibrated_cps = merged
-                        config.save_settings(self.settings)
+                        with self._settings_lock:
+                            merged = dict(self.settings.calibrated_cps or {})
+                            merged.update(runner.calibrations)
+                            self.settings.calibrated_cps = merged
+                            config.save_settings(self.settings)
                     self._batch_running = False
                     self._batch_items = [it.to_dict() for it in items]
                     done, failed, cancelled = (runner.count("done"), runner.count("failed"),
