@@ -1,5 +1,6 @@
 """Offline API configuration-patch tests."""
 
+from pathlib import Path
 import threading
 
 import pytest
@@ -296,6 +297,31 @@ def test_finish_first_run_does_not_mark_done_when_settings_save_fails(
     assert api.get_bootstrap()["first_run_done"] is False
 
 
+def test_finish_state_write_failure_keeps_done_false_and_saved_settings(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("AVSYNC_HOME", str(tmp_path))
+    import avsync.api as api_mod
+
+    config = api_mod.config
+    config.save_state(config.FirstRunState(done=False))
+    api = api_mod.Api(demo_mode=True)
+    api.settings.target_lang = "fr"
+
+    def fail_state_save(state):
+        del state
+        raise OSError("disk full")
+
+    monkeypatch.setattr(config, "save_state", fail_state_save)
+    result = api.finish_first_run()
+
+    assert result["ok"] is False
+    assert api._state.done is False
+    assert config.load_state().done is False
+    assert config.load_settings().target_lang == "fr"
+    assert api.get_bootstrap()["first_run_done"] is False
+
+
 def test_finish_first_run_saves_direct_settings_changes(tmp_path, monkeypatch):
     monkeypatch.setenv("AVSYNC_HOME", str(tmp_path))
     import avsync.api as api_mod
@@ -310,6 +336,69 @@ def test_finish_first_run_saves_direct_settings_changes(tmp_path, monkeypatch):
     saved = api_mod.config.load_settings()
     assert (saved.target_lang, saved.profile) == ("fr", "quality")
     assert api_mod.config.load_state().done is True
+
+
+def test_finish_read_failure_preserves_settings_and_does_not_mark_done(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("AVSYNC_HOME", str(tmp_path))
+    import avsync.api as api_mod
+
+    config = api_mod.config
+    config.save_settings(config.Settings(target_lang="en", profile="quality"))
+    config.save_state(config.FirstRunState(done=False))
+    api = api_mod.Api(demo_mode=True)
+    api.settings.target_lang = "fr"
+    settings_before = config.settings_path().read_bytes()
+    state_before = config.state_path().read_bytes()
+    original_read_text = Path.read_text
+
+    def fail_settings_read(path, *args, **kwargs):
+        if path == config.settings_path():
+            raise OSError("read failed")
+        return original_read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", fail_settings_read)
+    result = api.finish_first_run()
+
+    assert result["ok"] is False
+    assert api.settings.target_lang == "fr"
+    assert config.settings_path().read_bytes() == settings_before
+    assert config.state_path().read_bytes() == state_before
+
+    monkeypatch.setattr(Path, "read_text", original_read_text)
+    assert api.get_bootstrap()["first_run_done"] is False
+
+
+def test_reset_read_failure_preserves_live_disk_and_bootstrap_state(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("AVSYNC_HOME", str(tmp_path))
+    import avsync.api as api_mod
+
+    config = api_mod.config
+    config.save_state(config.FirstRunState(
+        done=True, installed={"existing": {"path": "old"}}
+    ))
+    api = api_mod.Api(demo_mode=True)
+    state_before = config.state_path().read_bytes()
+    original_read_text = Path.read_text
+
+    def fail_state_read(path, *args, **kwargs):
+        if path == config.state_path():
+            raise OSError("read failed")
+        return original_read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", fail_state_read)
+    result = api.reset_first_run()
+
+    assert result["ok"] is False
+    assert api._state.done is True
+    assert config.state_path().read_bytes() == state_before
+
+    monkeypatch.setattr(Path, "read_text", original_read_text)
+    assert api.get_bootstrap()["first_run_done"] is True
+    assert set(config.load_state().installed) == {"existing"}
 
 
 def test_failed_reset_preserves_live_and_disk_first_run_state(tmp_path, monkeypatch):
