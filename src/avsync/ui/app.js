@@ -343,7 +343,13 @@ function startPolling(onDone) {
       updateJobUI(r.status);
       if (!r.status.running) {
         stopPolling();
-        if (onDone) onDone(r.status);
+        if (onDone) {
+          try {
+            await onDone(r.status);
+          } catch (error) {
+            toast(error.message || "Could not update the job view.", true);
+          }
+        }
       }
     } catch (e) { /* transient */ }
   }, 600);
