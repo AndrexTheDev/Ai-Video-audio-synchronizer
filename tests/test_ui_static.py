@@ -75,6 +75,18 @@ def test_download_starts_check_errors_before_starting_polling():
     assert "catch (error)" in wizard_poll
 
 
+def test_batch_poll_handles_api_errors():
+    source = (
+        Path(__file__).resolve().parents[1] / "src" / "avsync" / "ui" / "app.js"
+    ).read_text(encoding="utf-8")
+    poll = source.split("async function pollBatch()", 1)[1].split(
+        '$("#batchStartBtn")', 1
+    )[0]
+
+    assert "if (!r || !r.ok) throw new Error" in poll
+    assert "catch (error)" in poll
+
+
 def test_wizard_persistence_controls_wait_for_success():
     source = (
         Path(__file__).resolve().parents[1] / "src" / "avsync" / "ui" / "app.js"
