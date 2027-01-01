@@ -73,3 +73,18 @@ def test_download_starts_check_errors_before_starting_polling():
         "function stopWizPoll()", 1
     )[0]
     assert "catch (error)" in wizard_poll
+
+
+def test_wizard_finish_waits_for_persistence_success():
+    source = (
+        Path(__file__).resolve().parents[1] / "src" / "avsync" / "ui" / "app.js"
+    ).read_text(encoding="utf-8")
+    finish = source.split('$("#wizNext").addEventListener', 1)[1].split(
+        "/* ================= boot", 1
+    )[0]
+
+    assert 'finished = await callApi("finish_first_run")' in finish
+    assert "if (!finished || !finished.ok)" in finish
+    assert finish.index("if (!finished || !finished.ok)") < finish.index(
+        "closeWizard();"
+    )

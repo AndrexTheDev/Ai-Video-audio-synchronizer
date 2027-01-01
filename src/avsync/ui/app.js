@@ -1056,9 +1056,20 @@ $("#wizNext").addEventListener("click", async () => {
       renderWizard();
       return;
     }
-    const r = await callApi("get_download_status");
-    if (r && r.running) return;
-    await callApi("finish_first_run");
+    let finished;
+    try {
+      const r = await callApi("get_download_status");
+      if (!r || !r.ok) throw new Error((r && r.error) || "Could not read download status.");
+      if (r.running) return;
+      finished = await callApi("finish_first_run");
+    } catch (error) {
+      toast(error.message || "Could not finish setup.", true);
+      return;
+    }
+    if (!finished || !finished.ok) {
+      toast((finished && finished.error) || "Could not finish setup.", true);
+      return;
+    }
     closeWizard();
     BOOT = await callApi("get_bootstrap");
     selectedProfile = wizard.profile;
