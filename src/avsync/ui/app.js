@@ -508,21 +508,26 @@ function stopBatchPolling() {
 }
 
 async function pollBatch() {
-  const r = await callApi("get_batch_status");
-  if (!r.ok) return;
-  (r.items || []).forEach((it) => { batchStatuses[it.video_path] = it.status; });
-  renderBatchList();
-  if (!r.running) {
-    stopBatchPolling();
-    $("#batchCancelBtn").classList.add("hidden");
-    const items = r.items || [];
-    const done = items.filter((i) => i.status === "done").length;
-    const failed = items.filter((i) => i.status === "failed").length;
-    const cancelled = items.filter((i) => i.status === "cancelled").length;
+  try {
+    const r = await callApi("get_batch_status");
+    if (!r || !r.ok) throw new Error((r && r.error) || "Could not read batch status.");
+    (r.items || []).forEach((it) => { batchStatuses[it.video_path] = it.status; });
     renderBatchList();
-    if (cancelled) toast(`Batch cancelled — ${done} dubbed, ${cancelled} skipped.`);
-    else if (failed) toast(`Batch finished: ${done} dubbed, ${failed} failed (see list).`, true);
-    else toast(`Batch finished: ${done} video(s) dubbed.`);
+    if (!r.running) {
+      stopBatchPolling();
+      $("#batchCancelBtn").classList.add("hidden");
+      const items = r.items || [];
+      const done = items.filter((i) => i.status === "done").length;
+      const failed = items.filter((i) => i.status === "failed").length;
+      const cancelled = items.filter((i) => i.status === "cancelled").length;
+      renderBatchList();
+      if (cancelled) toast(`Batch cancelled — ${done} dubbed, ${cancelled} skipped.`);
+      else if (failed) toast(`Batch finished: ${done} dubbed, ${failed} failed (see list).`, true);
+      else toast(`Batch finished: ${done} video(s) dubbed.`);
+    }
+  } catch (error) {
+    // Keep polling so a transient backend failure does not abandon a batch.
+    toast(error.message || "Batch status failed.", true);
   }
 }
 
