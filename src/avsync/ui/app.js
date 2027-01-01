@@ -820,7 +820,17 @@ $("#saveSettingsBtn").addEventListener("click", async () => {
   toast(r.ok ? "Saved ✓" : (r.error || "Save failed"), !r.ok);
 });
 $("#resetWizardBtn").addEventListener("click", async () => {
-  await callApi("reset_first_run");
+  let reset;
+  try {
+    reset = await callApi("reset_first_run");
+  } catch (error) {
+    toast(error.message || "Could not reset first-run setup.", true);
+    return;
+  }
+  if (!reset || !reset.ok) {
+    toast((reset && reset.error) || "Could not reset first-run setup.", true);
+    return;
+  }
   BOOT = await callApi("get_bootstrap");
   wizard.step = 0; wizard.started = false;
   wizard.selections = new Set((BOOT.components || []).filter((c) => c.default_selected).map((c) => c.id));

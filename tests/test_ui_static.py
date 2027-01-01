@@ -75,7 +75,7 @@ def test_download_starts_check_errors_before_starting_polling():
     assert "catch (error)" in wizard_poll
 
 
-def test_wizard_finish_waits_for_persistence_success():
+def test_wizard_persistence_controls_wait_for_success():
     source = (
         Path(__file__).resolve().parents[1] / "src" / "avsync" / "ui" / "app.js"
     ).read_text(encoding="utf-8")
@@ -87,4 +87,13 @@ def test_wizard_finish_waits_for_persistence_success():
     assert "if (!finished || !finished.ok)" in finish
     assert finish.index("if (!finished || !finished.ok)") < finish.index(
         "closeWizard();"
+    )
+
+    reset = source.split('$("#resetWizardBtn").addEventListener', 1)[1].split(
+        "function renderRecent()", 1
+    )[0]
+    assert 'reset = await callApi("reset_first_run")' in reset
+    assert "if (!reset || !reset.ok)" in reset
+    assert reset.index("if (!reset || !reset.ok)") < reset.index(
+        'BOOT = await callApi("get_bootstrap")'
     )
