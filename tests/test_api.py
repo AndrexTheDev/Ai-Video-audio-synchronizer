@@ -150,6 +150,79 @@ def test_concurrent_settings_saves_do_not_lose_patches(tmp_path, monkeypatch):
         assert settings["profile"] == "quality"
 
 
+def test_settings_save_merges_latest_disk_across_api_instances(tmp_path, monkeypatch):
+    monkeypatch.setenv("AVSYNC_HOME", str(tmp_path))
+    import avsync.api as api_mod
+
+    api_mod.config.save_settings(
+        api_mod.config.Settings(target_lang="en", profile="balanced")
+    )
+    first = api_mod.Api()
+    second = api_mod.Api()
+
+    assert first.save_settings({"target_lang": "de"})["ok"] is True
+    assert second.save_settings({"profile": "quality"})["ok"] is True
+
+    disk = api_mod.config.load_settings()
+    assert (disk.target_lang, disk.profile) == ("de", "quality")
+    for api in (first, second):
+        boot = api.get_bootstrap()
+        assert boot["ok"] is True
+        assert boot["settings"]["target_lang"] == "de"
+        assert boot["settings"]["profile"] == "quality"
+
+
+def test_component_install_does_not_lose_reset_state_update(tmp_path, monkeypatch):
+    monkeypatch.setenv("AVSYNC_HOME", str(tmp_path))
+    import avsync.api as api_mod
+
+    api_mod.config.save_state(
+        api_mod.config.FirstRunState(
+            done=True, installed={"existing": {"path": "old"}}
+        )
+    )
+    api = api_mod.Api()
+    reset_entered = threading.Event()
+    install_written = threading.Event()
+    original_save = api_mod.config.save_state
+
+    def synchronized_save(state):
+        if threading.current_thread().name == "reset":
+            reset_entered.set()
+            # Before locking, let the installer write first. After locking, the
+            # installer waits for reset and then merges into the reset state.
+            install_written.wait(timeout=0.2)
+        original_save(state)
+        if threading.current_thread().name == "installer":
+            install_written.set()
+
+    monkeypatch.setattr(api_mod.config, "save_state", synchronized_save)
+    results = []
+
+    def reset():
+        results.append(api.reset_first_run())
+
+    reset_thread = threading.Thread(target=reset, name="reset")
+    reset_thread.start()
+    assert reset_entered.wait(2)
+    install_thread = threading.Thread(
+        target=lambda: api_mod.config.mark_component_installed(
+            "new-component", "new"
+        ),
+        name="installer",
+    )
+    install_thread.start()
+    reset_thread.join(3)
+    install_thread.join(3)
+    assert not reset_thread.is_alive()
+    assert not install_thread.is_alive()
+    assert results[0]["ok"] is True
+
+    state = api_mod.config.load_state()
+    assert state.done is False
+    assert set(state.installed) == {"existing", "new-component"}
+
+
 def test_finish_first_run_does_not_mark_done_when_settings_save_fails(
     tmp_path, monkeypatch
 ):
@@ -167,6 +240,22 @@ def test_finish_first_run_does_not_mark_done_when_settings_save_fails(
 
     assert result["ok"] is False
     assert api_mod.config.load_state().done is False
+
+
+def test_finish_first_run_saves_direct_settings_changes(tmp_path, monkeypatch):
+    monkeypatch.setenv("AVSYNC_HOME", str(tmp_path))
+    import avsync.api as api_mod
+
+    api = api_mod.Api()
+    other = api_mod.Api()
+    api.settings.target_lang = "fr"
+    assert other.save_settings({"profile": "quality"})["ok"] is True
+
+    assert api.finish_first_run()["ok"] is True
+    assert api.settings.target_lang == "fr"
+    saved = api_mod.config.load_settings()
+    assert (saved.target_lang, saved.profile) == ("fr", "quality")
+    assert api_mod.config.load_state().done is True
 
 
 def test_failed_reset_preserves_live_and_disk_first_run_state(tmp_path, monkeypatch):

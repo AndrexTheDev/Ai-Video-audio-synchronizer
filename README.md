@@ -194,8 +194,8 @@ a canned EN→DE project with two speakers and eight emotional lines. Press
 
 ## Status
 
-v0.4 — complete pipeline + UI + wizard + packaging. With development dependencies installed, all 161 tests pass locally;
-a core-only run has 158 passed and 3 environment-dependent tests skipped. The model-free suite runs on Ubuntu and Windows in CI. The Windows
+v0.4 — complete pipeline + UI + wizard + packaging. With development dependencies installed, all 164 tests pass locally;
+a core-only run has 161 passed and 3 environment-dependent tests skipped. The model-free suite runs on Ubuntu and Windows in CI. The Windows
 CI job additionally runs real-engine proofs inside the packaged exe (ffmpeg + Whisper + Argos + Piper + Kokoro
 + Demucs, see above). Models/voices still download on the user's PC at
 first start (by design — keeps the installer tiny and works offline

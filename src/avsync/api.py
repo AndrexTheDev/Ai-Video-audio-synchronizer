@@ -41,6 +41,7 @@ class Api:
     def __init__(self, demo_mode: bool = False):
         config.apply_env_defaults()
         self.settings = config.load_settings()
+        self._settings_base = self.settings.to_dict()
         self.demo_mode = bool(demo_mode or os.environ.get("AVSYNC_DEMO") == "1" or self.settings.demo_mode)
         if self.demo_mode:
             self.settings.demo_mode = True
@@ -49,7 +50,7 @@ class Api:
         self._state = config.load_state()
         self._cancel = threading.Event()  # pipeline and batch cancellation
         self._download_cancel = threading.Event()
-        self._settings_lock = threading.RLock()
+        self._settings_lock = config.persistence_lock()
         self._job_lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._status: dict = {
@@ -68,6 +69,58 @@ class Api:
     # ------------------------------------------------------------------
     def _effective_threads(self) -> int:
         return int(self.settings.threads or self._recommendation.threads)
+
+    def _local_settings_changes(self) -> dict:
+        """Return fields changed locally since the last disk snapshot."""
+        current = self.settings.to_dict()
+        return {
+            key: value
+            for key, value in current.items()
+            if key not in self._settings_base
+            or value != self._settings_base[key]
+        }
+
+    @staticmethod
+    def _apply_settings_changes(
+        current: config.Settings, changes: dict
+    ) -> config.Settings:
+        updated = config.Settings.from_dict(current.to_dict())
+        for key, value in changes.items():
+            setattr(updated, key, value)
+        return updated
+
+    def _refresh_settings_from_disk(self) -> config.Settings:
+        """Merge the latest disk state with this instance's unsaved changes."""
+        persisted = config.load_settings()
+        view = self._apply_settings_changes(
+            persisted, self._local_settings_changes()
+        )
+        self.settings = view
+        # Keep the persisted snapshot as the base so the local changes remain
+        # visible to a later save/finish operation.
+        self._settings_base = persisted.to_dict()
+        return view
+
+    def _update_settings(
+        self, mutator, preserve_demo: bool = True
+    ) -> config.Settings:
+        """Apply local changes and a mutation to the latest disk transaction."""
+        with self._settings_lock:
+            changes = self._local_settings_changes()
+
+            def transaction(current: config.Settings) -> config.Settings:
+                updated = self._apply_settings_changes(current, changes)
+                result = mutator(updated)
+                if result is None:
+                    result = updated
+                if preserve_demo and self.demo_mode:
+                    result.demo_mode = True
+                return result
+
+            updated = config.update_settings(transaction)
+            self.settings = updated
+            self._settings_base = updated.to_dict()
+            return updated
 
     def _ctx(self, patch: dict | None = None) -> catalog.DownloadContext:
         patch = patch or {}
@@ -145,7 +198,18 @@ class Api:
     # ------------------------------------------------------------------
     def get_bootstrap(self) -> dict:
         try:
-            ctx = self._ctx()
+            with self._settings_lock:
+                # Refresh both cached values together so another Api instance
+                # cannot leave this bootstrap with a mixed settings/state view.
+                self._refresh_settings_from_disk()
+                self._state = config.load_state()
+                settings_snapshot = self.settings.to_dict()
+                first_run_done = bool(self._state.done)
+                acceleration = self.settings.acceleration
+                effective_threads = int(
+                    self.settings.threads or self._recommendation.threads
+                )
+                ctx = self._ctx()
             components = []
             for comp in catalog.all_components(ctx):
                 st = catalog.component_status(comp, ctx)
@@ -162,9 +226,9 @@ class Api:
                 "profiles": PROFILE_INFO,
                 "presets": presets.preset_list(),
                 "recommended_profile": self._recommendation.profile,
-                "settings": self.settings.to_dict(),
-                "acceleration": acceleration_status(self._hardware, self.settings.acceleration),
-                "first_run_done": bool(self._state.done),
+                "settings": settings_snapshot,
+                "acceleration": acceleration_status(self._hardware, acceleration),
+                "first_run_done": first_run_done,
                 "demo_mode": self.demo_mode,
                 "ffmpeg_found": media.find_ffmpeg() is not None,
                 "components": components,
@@ -172,7 +236,7 @@ class Api:
                 "voices": voices,
                 "recent_jobs": self._recent_jobs(),
                 "app_data_mb": self._disk_usage_mb(),
-                "effective_threads": self._effective_threads(),
+                "effective_threads": effective_threads,
             }
         except Exception as exc:
             return _err(exc)
@@ -190,18 +254,25 @@ class Api:
             with self._settings_lock:
                 patch = patch or {}
                 allowed = set(self.settings.__dataclass_fields__)  # type: ignore[attr-defined]
-                # Validate and apply the whole patch to a copy first.  Otherwise a
-                # later invalid field can leave the live settings different from
-                # the settings actually saved on disk.
-                updated = config.Settings.from_dict(self.settings.to_dict())
-                for k, v in patch.items():
-                    if k in allowed:
-                        if k == "acceleration":
-                            v = normalize_acceleration(v)
-                        elif k == "vulkan_adapter":
-                            v = validate_vulkan_adapter(v)
-                        setattr(updated, k, v)
-                config.save_settings(updated)
+
+                def apply_patch(current: config.Settings) -> config.Settings:
+                    # Start from the latest persisted state, not a potentially
+                    # stale copy held by another Api instance.
+                    updated = config.Settings.from_dict(current.to_dict())
+                    for k, v in patch.items():
+                        if k in allowed:
+                            if k == "acceleration":
+                                v = normalize_acceleration(v)
+                            elif k == "vulkan_adapter":
+                                v = validate_vulkan_adapter(v)
+                            setattr(updated, k, v)
+                    return updated
+
+                # Validate and apply the whole patch to a copy first. Otherwise
+                # a later invalid field can leave live and disk settings different.
+                updated = self._update_settings(
+                    apply_patch, preserve_demo="demo_mode" not in patch
+                )
                 self.settings = updated
                 self._state = config.load_state()
                 result = {"ok": True, "settings": updated.to_dict()}
@@ -209,11 +280,23 @@ class Api:
         except Exception as exc:
             return _err(exc)
 
+    def _save_calibrations(self, calibrations: dict) -> None:
+        """Merge learned rates into the latest settings without losing patches."""
+        def merge(current: config.Settings) -> config.Settings:
+            merged = dict(current.calibrated_cps or {})
+            merged.update(calibrations)
+            current.calibrated_cps = merged
+            return current
+
+        self._update_settings(merge)
+
     def finish_first_run(self) -> dict:
         try:
             with self._settings_lock:
                 state = config.load_state()
-                config.save_settings(self.settings)
+                # Merge local edits with the latest disk state so finishing
+                # neither loses unsaved edits nor undoes another instance's patch.
+                self._update_settings(lambda current: current)
                 state.done = True
                 config.save_state(state)
                 self._state = state
@@ -241,12 +324,16 @@ class Api:
                 if self._downloads.get("running"):
                     return {"ok": False, "error": "A download is already running."}
                 ctx_patch = ctx_patch or {}
-                with self._settings_lock:
-                    if "target_lang" in ctx_patch:
-                        self.settings.target_lang = ctx_patch["target_lang"]
-                    if "profile" in ctx_patch:
-                        self.settings.profile = ctx_patch["profile"]
-                    ctx = self._ctx(ctx_patch)
+                settings_patch = {
+                    key: ctx_patch[key]
+                    for key in ("target_lang", "profile")
+                    if key in ctx_patch
+                }
+                if settings_patch:
+                    saved = self.save_settings(settings_patch)
+                    if not saved or not saved.get("ok"):
+                        return saved
+                ctx = self._ctx(ctx_patch)
                 ids = list(component_ids or [])
                 self._downloads = {"running": True, "items": {}, "results": None}
 
@@ -427,11 +514,7 @@ class Api:
                 try:
                     out = pipeline.render_phase(job)
                     if pipeline.calibrations:
-                        with self._settings_lock:
-                            merged = dict(self.settings.calibrated_cps or {})
-                            merged.update(pipeline.calibrations)
-                            self.settings.calibrated_cps = merged
-                            config.save_settings(self.settings)
+                        self._save_calibrations(pipeline.calibrations)
                         self._push_log(
                             "Learned speaking rates saved — future translations will fit the timing even better."
                         )
@@ -516,11 +599,7 @@ class Api:
                     self._push_log(f"ERROR: {exc}")
                 finally:
                     if runner.calibrations:
-                        with self._settings_lock:
-                            merged = dict(self.settings.calibrated_cps or {})
-                            merged.update(runner.calibrations)
-                            self.settings.calibrated_cps = merged
-                            config.save_settings(self.settings)
+                        self._save_calibrations(runner.calibrations)
                     self._batch_running = False
                     self._batch_items = [it.to_dict() for it in items]
                     done, failed, cancelled = (runner.count("done"), runner.count("failed"),
