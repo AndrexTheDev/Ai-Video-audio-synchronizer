@@ -73,6 +73,38 @@ def test_start_downloads_rejects_concurrent_run(tmp_path, monkeypatch):
     assert api.get_download_status()["running"] is False
 
 
+def test_download_settings_patch_failure_does_not_start_download(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("AVSYNC_HOME", str(tmp_path))
+    import avsync.api as api_mod
+
+    api = api_mod.Api(demo_mode=True)
+    started = threading.Event()
+
+    class FakeManager:
+        def __init__(self, *args, **kwargs):
+            del args, kwargs
+
+        def run_plan(self, ctx, ids):
+            del ctx, ids
+            started.set()
+            return {}
+
+    def fail_settings_save(settings):
+        del settings
+        raise OSError("disk full")
+
+    monkeypatch.setattr(api_mod.catalog, "DownloadManager", FakeManager)
+    monkeypatch.setattr(api_mod.config, "save_settings", fail_settings_save)
+
+    result = api.start_downloads(["component"], {"target_lang": "fr"})
+
+    assert result["ok"] is False
+    assert not started.is_set()
+    assert api.get_download_status()["running"] is False
+
+
 def test_cancel_downloads_is_independent_of_job_cancellation(tmp_path, monkeypatch):
     monkeypatch.setenv("AVSYNC_HOME", str(tmp_path))
     import avsync.api as api_mod
@@ -172,6 +204,26 @@ def test_settings_save_merges_latest_disk_across_api_instances(tmp_path, monkeyp
         assert boot["settings"]["profile"] == "quality"
 
 
+def test_api_calibration_merge_preserves_competing_settings(tmp_path, monkeypatch):
+    monkeypatch.setenv("AVSYNC_HOME", str(tmp_path))
+    import avsync.api as api_mod
+
+    api_mod.config.save_settings(api_mod.config.Settings(
+        target_lang="en",
+        profile="balanced",
+        calibrated_cps={"old|en": 8.0},
+    ))
+    api = api_mod.Api()
+    other = api_mod.Api()
+    assert other.save_settings({"target_lang": "fr"})["ok"] is True
+
+    api._save_calibrations({"new|de": 12.5})
+
+    saved = api_mod.config.load_settings()
+    assert saved.target_lang == "fr"
+    assert saved.calibrated_cps == {"old|en": 8.0, "new|de": 12.5}
+
+
 def test_component_install_does_not_lose_reset_state_update(tmp_path, monkeypatch):
     monkeypatch.setenv("AVSYNC_HOME", str(tmp_path))
     import avsync.api as api_mod
@@ -239,7 +291,9 @@ def test_finish_first_run_does_not_mark_done_when_settings_save_fails(
     result = api.finish_first_run()
 
     assert result["ok"] is False
+    assert api._state.done is False
     assert api_mod.config.load_state().done is False
+    assert api.get_bootstrap()["first_run_done"] is False
 
 
 def test_finish_first_run_saves_direct_settings_changes(tmp_path, monkeypatch):

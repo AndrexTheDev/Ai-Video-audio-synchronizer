@@ -40,17 +40,18 @@ def _fmt_duration(seconds: float) -> str:
 class Api:
     def __init__(self, demo_mode: bool = False):
         config.apply_env_defaults()
-        self.settings = config.load_settings()
-        self._settings_base = self.settings.to_dict()
+        self._settings_lock = config.persistence_lock()
+        with self._settings_lock:
+            self.settings = config.load_settings()
+            self._settings_base = self.settings.to_dict()
+            self._state = config.load_state()
         self.demo_mode = bool(demo_mode or os.environ.get("AVSYNC_DEMO") == "1" or self.settings.demo_mode)
         if self.demo_mode:
             self.settings.demo_mode = True
         self._hardware = detect_hardware()
         self._recommendation = recommend_for(self._hardware.ram_total_mb, self._hardware.cpu_cores_logical)
-        self._state = config.load_state()
         self._cancel = threading.Event()  # pipeline and batch cancellation
         self._download_cancel = threading.Event()
-        self._settings_lock = config.persistence_lock()
         self._job_lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._status: dict = {
@@ -293,12 +294,16 @@ class Api:
     def finish_first_run(self) -> dict:
         try:
             with self._settings_lock:
-                state = config.load_state()
                 # Merge local edits with the latest disk state so finishing
-                # neither loses unsaved edits nor undoes another instance's patch.
+                # neither loses unsaved edits nor undoes another instance's
+                # patch.  Settings must reach disk before done=True is written.
                 self._update_settings(lambda current: current)
-                state.done = True
-                config.save_state(state)
+
+                def mark_done(state: config.FirstRunState):
+                    state.done = True
+                    return state
+
+                state = config.update_state(mark_done)
                 self._state = state
             return {"ok": True}
         except Exception as exc:
@@ -307,9 +312,14 @@ class Api:
     def reset_first_run(self) -> dict:
         try:
             with self._settings_lock:
-                state = config.load_state()
-                state.done = False
-                config.save_state(state)
+
+                def mark_not_done(state: config.FirstRunState):
+                    state.done = False
+                    return state
+
+                state = config.update_state(mark_not_done)
+                # Keep the live/bootstrap cache unchanged if the atomic save
+                # fails; update_state raises before returning a new state.
                 self._state = state
             return {"ok": True}
         except Exception as exc:

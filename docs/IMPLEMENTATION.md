@@ -46,9 +46,16 @@ Everything user-specific lives in one app-data dir
 
 Settings and state writes use a same-directory temporary file followed by
 `os.replace()`, so readers never observe a partially written JSON document.
-Read-modify-write transactions share a reentrant lock per app-data directory
-within one process; separate operating-system processes still require an OS
-file lock around the complete transaction.
+Read-modify-write transactions combine a reentrant thread lock with an OS
+sidecar-file lock per app-data directory. The stable sidecar coordinates
+separate processes on Unix and Windows even when the JSON files are replaced.
+Atomic visibility and transaction serialization are separate guarantees;
+this does not add `fsync` crash-durability guarantees. All production
+settings/state mutations use `update_settings()`/`update_state()` or the
+corresponding API transaction: GUI patches and downloads, render and batch
+calibration, single/batch CLI calibration, finish/reset, and
+`mark_component_installed()`. The lower-level `save_settings()`/`save_state()`
+functions are full-object atomic replacement helpers, not patch merge APIs.
 
 ### Why Python + pywebview (and not Tauri/Electron)?
 
@@ -180,7 +187,7 @@ Bundled-vs-downloaded core items are represented honestly in the UI
 
 ## 9. Testing
 
-`python -m pytest -q` — 161 passed with development dependencies installed (core-only: 158 passed, 3 environment-dependent tests skipped); no model downloads:
+`python -m pytest -q` — 170 passed with development dependencies installed (core-only: 167 passed, 3 environment-dependent tests skipped); no model downloads:
 
 * emotion: synthetic loud/fast (→happy/angry, arousal>0.72), quiet/slow
   monotone (→sad), at-reference (→neutral), short high question
