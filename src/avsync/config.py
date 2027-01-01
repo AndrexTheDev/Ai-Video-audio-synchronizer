@@ -16,6 +16,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -36,6 +37,26 @@ def app_data_dir() -> Path:
     xdg = os.environ.get("XDG_DATA_HOME")
     base = Path(xdg) if xdg else Path.home() / ".local" / "share"
     return base / "avsync"
+
+
+_LOCKS_GUARD = threading.Lock()
+_PERSISTENCE_LOCKS = {}
+
+
+def persistence_lock():
+    """Return the reentrant lock shared by one app-data directory in this process.
+
+    This coordinates threads and Api instances in one process.  It does not
+    coordinate separate operating-system processes; that requires an OS file
+    lock around the same read-modify-write transaction.
+    """
+    key = str(app_data_dir().resolve())
+    with _LOCKS_GUARD:
+        lock = _PERSISTENCE_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _PERSISTENCE_LOCKS[key] = lock
+        return lock
 
 
 def components_dir() -> Path:
@@ -154,10 +175,22 @@ def _write_text_atomic(path: Path, text: str) -> None:
 
 
 def save_settings(settings: Settings) -> None:
-    ensure_dirs()
-    _write_text_atomic(
-        settings_path(), json.dumps(settings.to_dict(), indent=2)
-    )
+    with persistence_lock():
+        ensure_dirs()
+        _write_text_atomic(
+            settings_path(), json.dumps(settings.to_dict(), indent=2)
+        )
+
+
+def update_settings(mutator) -> Settings:
+    """Load, modify and save settings as one process-local transaction."""
+    with persistence_lock():
+        current = load_settings()
+        updated = mutator(current)
+        if updated is None:
+            updated = current
+        save_settings(updated)
+        return updated
 
 
 @dataclass
@@ -189,16 +222,30 @@ def load_state() -> FirstRunState:
 
 
 def save_state(state: FirstRunState) -> None:
-    ensure_dirs()
-    _write_text_atomic(state_path(), json.dumps(state.to_dict(), indent=2))
+    with persistence_lock():
+        ensure_dirs()
+        _write_text_atomic(state_path(), json.dumps(state.to_dict(), indent=2))
+
+
+def update_state(mutator) -> FirstRunState:
+    """Load, modify and save first-run state as one transaction."""
+    with persistence_lock():
+        current = load_state()
+        updated = mutator(current)
+        if updated is None:
+            updated = current
+        save_state(updated)
+        return updated
 
 
 def mark_component_installed(component_id: str, path: str = "") -> None:
     from datetime import datetime, timezone
 
-    state = load_state()
-    state.installed[component_id] = {
-        "path": path,
-        "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-    }
-    save_state(state)
+    def mark(state: FirstRunState) -> FirstRunState:
+        state.installed[component_id] = {
+            "path": path,
+            "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        }
+        return state
+
+    update_state(mark)

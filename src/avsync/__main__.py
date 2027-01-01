@@ -586,8 +586,14 @@ def _run_cli(args, demo: bool) -> int:
         if pipeline.calibrations:
             from avsync import config as _config
 
-            settings.calibrated_cps = {**(settings.calibrated_cps or {}), **pipeline.calibrations}
-            _config.save_settings(settings)
+            def merge_calibrations(current):
+                current.calibrated_cps = {
+                    **(current.calibrated_cps or {}), **pipeline.calibrations
+                }
+                current.demo_mode = current.demo_mode or demo
+                return current
+
+            settings = _config.update_settings(merge_calibrations)
         print(f"\nDone: {out}")
         return 0
     except PipelineCancelled:
@@ -638,8 +644,14 @@ def _run_cli_batch(args, demo: bool) -> int:
     runner.run()
 
     if runner.calibrations:
-        settings.calibrated_cps = {**(settings.calibrated_cps or {}), **runner.calibrations}
-        _config.save_settings(settings)
+        def merge_calibrations(current):
+            current.calibrated_cps = {
+                **(current.calibrated_cps or {}), **runner.calibrations
+            }
+            current.demo_mode = current.demo_mode or demo
+            return current
+
+        settings = _config.update_settings(merge_calibrations)
 
     report = {
         "ok": runner.ok,

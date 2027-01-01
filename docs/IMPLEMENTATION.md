@@ -44,6 +44,12 @@ Everything user-specific lives in one app-data dir
 `jobs/<timestamp>_<name>/job.json` (resumable projects), `config.json`,
 `state.json` (first-run done + installed components).
 
+Settings and state writes use a same-directory temporary file followed by
+`os.replace()`, so readers never observe a partially written JSON document.
+Read-modify-write transactions share a reentrant lock per app-data directory
+within one process; separate operating-system processes still require an OS
+file lock around the complete transaction.
+
 ### Why Python + pywebview (and not Tauri/Electron)?
 
 * All AI runtimes ship as Windows wheels (`faster-whisper`, `sherpa-onnx`,
