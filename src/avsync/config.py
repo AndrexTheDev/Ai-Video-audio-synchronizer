@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -126,9 +127,37 @@ def load_settings() -> Settings:
     return Settings()
 
 
+def _write_text_atomic(path: Path, text: str) -> None:
+    """Replace a text file without exposing a partially written new version.
+
+    The temporary file must be in the destination directory so that the
+    replacement stays on one filesystem.  A failed write or replace leaves the
+    previous destination untouched and removes the temporary file when possible.
+    This provides atomic visibility, not a read-modify-write transaction; callers
+    still need to serialize updates that depend on the previous contents.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+    )
+    os.close(fd)
+    tmp = Path(tmp_name)
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            # Preserve the original write/replace exception if cleanup fails.
+            pass
+
+
 def save_settings(settings: Settings) -> None:
     ensure_dirs()
-    settings_path().write_text(json.dumps(settings.to_dict(), indent=2), encoding="utf-8")
+    _write_text_atomic(
+        settings_path(), json.dumps(settings.to_dict(), indent=2)
+    )
 
 
 @dataclass
@@ -161,7 +190,7 @@ def load_state() -> FirstRunState:
 
 def save_state(state: FirstRunState) -> None:
     ensure_dirs()
-    state_path().write_text(json.dumps(state.to_dict(), indent=2), encoding="utf-8")
+    _write_text_atomic(state_path(), json.dumps(state.to_dict(), indent=2))
 
 
 def mark_component_installed(component_id: str, path: str = "") -> None:
