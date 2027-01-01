@@ -75,6 +75,18 @@ def test_download_starts_check_errors_before_starting_polling():
     assert "catch (error)" in wizard_poll
 
 
+def test_job_poll_awaits_completion_callback():
+    source = (
+        Path(__file__).resolve().parents[1] / "src" / "avsync" / "ui" / "app.js"
+    ).read_text(encoding="utf-8")
+    poll = source.split("function startPolling(onDone)", 1)[1].split(
+        "function stopPolling()", 1
+    )[0]
+
+    assert "await onDone(r.status)" in poll
+    assert "catch (error)" in poll
+
+
 def test_batch_poll_handles_api_errors():
     source = (
         Path(__file__).resolve().parents[1] / "src" / "avsync" / "ui" / "app.js"
