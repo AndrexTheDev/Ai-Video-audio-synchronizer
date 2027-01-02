@@ -576,13 +576,19 @@ def download_file(url: str, dest: str | Path, progress=None, cancel: threading.E
                 done += len(chunk)
                 if progress:
                     progress(done, total)
+        if hasher and sha256 and hasher.hexdigest().lower() != sha256.lower():
+            raise DownloadError(
+                f"Checksum mismatch for {dest.name} (expected {sha256[:12]}…)."
+            )
+        os.replace(tmp, dest)
     except urllib.error.URLError as exc:
-        tmp.unlink(missing_ok=True)
         raise DownloadError(f"Download failed for {url}: {exc}") from exc
-    if hasher and sha256 and hasher.hexdigest().lower() != sha256.lower():
-        tmp.unlink(missing_ok=True)
-        raise DownloadError(f"Checksum mismatch for {dest.name} (expected {sha256[:12]}…).")
-    os.replace(tmp, dest)
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            # Do not hide the download or replacement error with cleanup.
+            pass
     return dest
 
 
