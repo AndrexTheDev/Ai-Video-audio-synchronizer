@@ -63,7 +63,9 @@ corresponding API transaction: GUI patches and downloads, render and batch
 calibration, single/batch CLI calibration, finish/reset, and
 `mark_component_installed()`. The lower-level `save_settings()`/`save_state()`
 functions are full-object atomic replacement helpers, not patch merge APIs.
-Loaders use defaults only when their file is absent; read, UTF-8, and JSON
+Download contexts refresh their settings snapshot under the same lock before
+building a download plan. Loaders use defaults only when their file is absent;
+read, UTF-8, and JSON
 errors propagate so a transaction cannot silently overwrite known state with
 default values.
 
@@ -197,7 +199,7 @@ Bundled-vs-downloaded core items are represented honestly in the UI
 
 ## 9. Testing
 
-`python -m pytest -q` — 179 passed with development dependencies installed (core-only: 176 passed, 3 environment-dependent tests skipped); no model downloads:
+`python -m pytest -q` — 180 passed with development dependencies installed (core-only: 177 passed, 3 environment-dependent tests skipped); no model downloads:
 
 * emotion: synthetic loud/fast (→happy/angry, arousal>0.72), quiet/slow
   monotone (→sad), at-reference (→neutral), short high question

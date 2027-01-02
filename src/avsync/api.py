@@ -126,6 +126,9 @@ class Api:
     def _ctx(self, patch: dict | None = None) -> catalog.DownloadContext:
         patch = patch or {}
         with self._settings_lock:
+            # Download contexts must not use a stale cache when another
+            # instance saved settings without this instance saving a patch.
+            self._refresh_settings_from_disk()
             profile = patch.get("profile", self.settings.profile)
             model = patch.get("whisper_model", "") or self.settings.whisper_model \
                 or PROFILE_INFO.get(profile, PROFILE_INFO["balanced"])["whisper_model"]
