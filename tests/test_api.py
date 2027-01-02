@@ -503,6 +503,44 @@ def test_failed_reset_preserves_live_and_disk_first_run_state(tmp_path, monkeypa
     assert api.get_bootstrap()["first_run_done"] is True
 
 
+def test_batch_calibration_save_failure_finishes_with_error(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("AVSYNC_HOME", str(tmp_path))
+    import avsync.api as api_mod
+
+    class FakeBatchRunner:
+        calibrations = {"voice|de": 12.0}
+
+        def __init__(self, *args, **kwargs):
+            del args, kwargs
+
+        def run(self):
+            return None
+
+        def count(self, status):
+            return 1 if status == "done" else 0
+
+    api = api_mod.Api(demo_mode=True)
+    monkeypatch.setattr(api_mod, "BatchRunner", FakeBatchRunner)
+
+    def fail_save(settings):
+        del settings
+        raise OSError("disk full")
+
+    monkeypatch.setattr(api_mod.config, "save_settings", fail_save)
+    assert api.start_batch(["input.mp4"])["ok"] is True
+    api._thread.join(3)
+
+    assert not api._thread.is_alive()
+    batch = api.get_batch_status()
+    assert batch["running"] is False
+    status = api.get_status()["status"]
+    assert status["stage"] == "error"
+    assert "disk full" in status["error"]
+    assert "disk full" in batch["error"]
+
+
 def test_simultaneous_transcribe_starts_are_serialized(tmp_path, monkeypatch):
     monkeypatch.setenv("AVSYNC_HOME", str(tmp_path))
     import avsync.api as api_mod

@@ -526,8 +526,10 @@ async function pollBatch() {
       const done = items.filter((i) => i.status === "done").length;
       const failed = items.filter((i) => i.status === "failed").length;
       const cancelled = items.filter((i) => i.status === "cancelled").length;
+      const batchError = r.error || "";
       renderBatchList();
-      if (cancelled) toast(`Batch cancelled — ${done} dubbed, ${cancelled} skipped.`);
+      if (batchError) toast(batchError, true);
+      else if (cancelled) toast(`Batch cancelled — ${done} dubbed, ${cancelled} skipped.`);
       else if (failed) toast(`Batch finished: ${done} dubbed, ${failed} failed (see list).`, true);
       else toast(`Batch finished: ${done} video(s) dubbed.`);
     }
