@@ -593,47 +593,83 @@ class Api:
                     self._push_log(f"Batch item {item.name}: {item.status}{suffix}")
 
             def _run() -> None:
-                runner = BatchRunner(
-                    items,
-                    make_cfg=lambda it: self._build_config(
-                        {**patch, "video_path": it.video_path, "output_path": ""}
-                    ),
-                    make_pipeline=lambda: Pipeline(
-                        progress=self._on_progress, log=self._push_log,
-                        cancel=cancel, hardware=self._hardware,
-                    ),
-                    cancel=cancel,
-                    on_update=_on_update,
-                )
+                runner = None
+                error = ""
                 try:
+                    runner = BatchRunner(
+                        items,
+                        make_cfg=lambda it: self._build_config(
+                            {**patch, "video_path": it.video_path, "output_path": ""}
+                        ),
+                        make_pipeline=lambda: Pipeline(
+                            progress=self._on_progress, log=self._push_log,
+                            cancel=cancel, hardware=self._hardware,
+                        ),
+                        cancel=cancel,
+                        on_update=_on_update,
+                    )
                     runner.run()
                 except Exception as exc:  # per-item errors are already caught
+                    error = f"{type(exc).__name__}: {exc}"
                     traceback.print_exc()
-                    self._push_log(f"ERROR: {exc}")
+                    self._push_log(f"ERROR: {error}")
                 finally:
-                    if runner.calibrations:
-                        self._save_calibrations(runner.calibrations)
-                    self._batch_running = False
+                    if runner is not None and runner.calibrations:
+                        try:
+                            self._save_calibrations(runner.calibrations)
+                        except Exception as exc:
+                            error = (
+                                f"Could not save calibrations: "
+                                f"{type(exc).__name__}: {exc}"
+                            )
+                            traceback.print_exc()
+                            self._push_log(f"ERROR: {error}")
                     self._batch_items = [it.to_dict() for it in items]
-                    done, failed, cancelled = (runner.count("done"), runner.count("failed"),
-                                               runner.count("cancelled"))
-                    stage = "done" if failed == 0 and cancelled == 0 else (
-                        "cancelled" if cancelled else "error")
+                    try:
+                        if runner is not None:
+                            done, failed, cancelled = (
+                                runner.count("done"), runner.count("failed"),
+                                runner.count("cancelled"),
+                            )
+                        else:
+                            done = failed = cancelled = 0
+                    except Exception as exc:
+                        error = f"Could not read batch result: {type(exc).__name__}: {exc}"
+                        done = failed = cancelled = 0
+                        traceback.print_exc()
+                        self._push_log(f"ERROR: {error}")
+                    stage = "error" if error else (
+                        "done" if failed == 0 and cancelled == 0 else
+                        "cancelled" if cancelled else "error"
+                    )
+                    message = (
+                        f"Batch finished: {done} done, {failed} failed, "
+                        f"{cancelled} cancelled."
+                    )
+                    if error:
+                        message += f" Error: {error}"
                     self._status.update({
                         "running": False, "stage": stage, "progress": 1.0,
-                        "message": f"Batch finished: {done} done, {failed} failed, "
-                                   f"{cancelled} cancelled.",
+                        "error": error, "message": message,
                     })
+                    # Publish running=False only after the final error/status
+                    # fields are visible to get_batch_status() and the UI.
+                    self._batch_running = False
 
             self._thread = threading.Thread(target=_run, daemon=True)
             self._thread.start()
             return {"ok": True, "items": len(items)}
         except Exception as exc:
+            self._status.update({
+                "running": False, "stage": "error", "error": str(exc),
+                "message": str(exc),
+            })
             self._batch_running = False
             return _err(exc)
 
     def get_batch_status(self) -> dict:
         return {"ok": True, "running": self._batch_running,
+                "error": self._status.get("error", ""),
                 "items": [dict(it) for it in self._batch_items]}
 
     # ------------------------------------------------------------------

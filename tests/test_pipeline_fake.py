@@ -84,6 +84,46 @@ def test_job_load_uses_actual_project_folder(tmp_path):
     assert loaded.workdir == str(job_dir)
 
 
+def test_pipeline_voice_marking_failure_is_not_silently_ignored(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("AVSYNC_HOME", str(tmp_path))
+    from avsync import catalog, config
+    from avsync.pipeline import Pipeline
+
+    voice_id = "de_DE-thorsten-medium"
+    ctx = catalog.DownloadContext(target_lang="de", profile="balanced")
+    comp = catalog.component_by_id(f"voice-{voice_id}", ctx)
+    assert comp is not None
+    job = JobData(
+        config=JobConfig(video_path="input.mp4", target_lang="de"),
+        speakers=[SpeakerInfo(id="SPEAKER_00", voice_id=voice_id)],
+        workdir=str(tmp_path),
+    )
+    monkeypatch.setattr(
+        catalog, "component_status", lambda component, context: {"installed": False}
+    )
+
+    class FakeManager:
+        def __init__(self, *args, **kwargs):
+            del args, kwargs
+
+        def install(self, component, context):
+            del component, context
+            return "installed-path"
+
+    monkeypatch.setattr(catalog, "DownloadManager", FakeManager)
+
+    def fail_mark(component_id, path=""):
+        del component_id, path
+        raise OSError("disk full")
+
+    monkeypatch.setattr(config, "mark_component_installed", fail_mark)
+
+    with pytest.raises(OSError, match="disk full"):
+        Pipeline()._ensure_voices(job)
+
+
 @pytest.mark.skipif(media.find_ffmpeg() is None, reason="ffmpeg not available")
 def test_pipeline_end_to_end_demo(tmp_path, monkeypatch):
     monkeypatch.setenv("AVSYNC_HOME", str(tmp_path / "appdata"))

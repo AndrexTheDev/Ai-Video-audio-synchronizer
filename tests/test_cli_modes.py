@@ -135,6 +135,48 @@ def test_main_runs_as_toplevel_script_like_in_exe(home):
     assert "acceleration" in report
 
 
+def test_headless_install_state_write_failure_reports_error(home, monkeypatch):
+    from avsync import config
+
+    config.save_state(config.FirstRunState(done=True))
+    state_before = config.state_path().read_bytes()
+    files_dir = home / "files"
+    files_dir.mkdir()
+    (files_dir / "model.onnx").write_bytes(b"fake")
+
+    class FakeManager:
+        def __init__(self, *args, **kwargs):
+            del args, kwargs
+
+        def install(self, comp, ctx):
+            del comp, ctx
+            return str(files_dir)
+
+    def fail_mark(component_id, path=""):
+        del component_id, path
+        raise OSError("disk full")
+
+    monkeypatch.setattr(
+        "avsync.catalog.component_status", lambda comp, ctx: {"installed": False}
+    )
+    monkeypatch.setattr("avsync.catalog.DownloadManager", FakeManager)
+    monkeypatch.setattr(config, "mark_component_installed", fail_mark)
+
+    code = cli._install_component_headless(
+        SimpleNamespace(id="fake-component"),
+        SimpleNamespace(),
+        "install-component.json",
+        {"component_id": "fake-component"},
+        files_dir,
+    )
+
+    assert code == 1
+    report = json.loads((home / "install-component.json").read_text(encoding="utf-8"))
+    assert report["ok"] is False
+    assert "disk full" in report["error"]
+    assert config.state_path().read_bytes() == state_before
+
+
 def test_install_component_unknown_id(home):
     code = cli.main(["--install-component", "gibt-es-nicht"])
     assert code == 2
@@ -260,6 +302,46 @@ def test_cli_batch_calibration_merges_competing_settings(home, monkeypatch):
     saved = config.load_settings()
     assert (saved.target_lang, saved.profile) == ("fr", "quality")
     assert saved.calibrated_cps == {"old|en": 8.0, "batch|de": 14.0}
+
+
+def test_cli_batch_calibration_write_failure_returns_error_report(
+    home, monkeypatch
+):
+    from avsync import config
+
+    config.save_settings(config.Settings(target_lang="en"))
+
+    class FakeApi:
+        def __init__(self, demo_mode=False):
+            del demo_mode
+            self.settings = config.load_settings()
+
+    class FakeBatchRunner:
+        def __init__(self, items, *args, **kwargs):
+            del args, kwargs
+            self.items = items
+            self.calibrations = {"batch|de": 14.0}
+            self.ok = True
+
+        def run(self):
+            return None
+
+        def count(self, status):
+            return len(self.items) if status == "done" else 0
+
+    def fail_update(mutator):
+        del mutator
+        raise OSError("disk full")
+
+    monkeypatch.setattr("avsync.api.Api", FakeApi)
+    monkeypatch.setattr("avsync.batch.BatchRunner", FakeBatchRunner)
+    monkeypatch.setattr(config, "update_settings", fail_update)
+
+    args = _cli_args(out="", cli_videos=["a.mp4", "b.mp4"])
+    assert cli._run_cli_batch(args, demo=False) == 1
+    report = json.loads((home / "batch-report.json").read_text(encoding="utf-8"))
+    assert report["ok"] is False
+    assert "disk full" in report["error"]
 
 
 def test_install_component_uses_profile_whisper_model(home, monkeypatch):

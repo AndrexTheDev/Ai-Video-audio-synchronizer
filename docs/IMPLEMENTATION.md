@@ -63,6 +63,14 @@ corresponding API transaction: GUI patches and downloads, render and batch
 calibration, single/batch CLI calibration, finish/reset, and
 `mark_component_installed()`. The lower-level `save_settings()`/`save_state()`
 functions are full-object atomic replacement helpers, not patch merge APIs.
+
+Download payloads use the same file-flush and platform-replacement primitives.
+An existing destination is preserved through a same-directory backup, and a
+post-replace directory-flush error triggers best-effort restoration. Partial
+download files are cleaned up on failures on a best-effort basis. This does not
+serialize concurrent downloads or prove power-loss durability; a single-writer
+download queue is still not implemented.
+
 Download contexts refresh their settings snapshot under the same lock before
 building a download plan. Loaders use defaults only when their file is absent;
 read, UTF-8, and JSON
@@ -199,7 +207,7 @@ Bundled-vs-downloaded core items are represented honestly in the UI
 
 ## 9. Testing
 
-`python -m pytest -q` — 180 passed with development dependencies installed (core-only: 177 passed, 3 environment-dependent tests skipped); no model downloads:
+`python -m pytest -q` — 189 passed with development dependencies installed (core-only: 186 passed, 3 environment-dependent tests skipped); no model downloads:
 
 * emotion: synthetic loud/fast (→happy/angry, arousal>0.72), quiet/slow
   monotone (→sad), at-reference (→neutral), short high question
@@ -215,7 +223,8 @@ Bundled-vs-downloaded core items are represented honestly in the UI
   missing metadata, virtual-device filtering, adapter propagation, and recorded
   CPU fallback; they use fake ORT and do not claim hardware inference.
 * catalog/downloader: unique ids, locked core, LLM dependency pull-in,
-  file:// download + checksum, zip-slip blocked, char budgets.
+  file:// download + checksum, stream/replace failure cleanup and rollback,
+  zip-slip blocked, char budgets.
 * pipeline: FakeAsr segmentation, job.json round-trip, **full demo dub**
   (transcribe→emotion→translate→render→mp4+srt) when ffmpeg exists, and
   the Api demo project used by the preview.

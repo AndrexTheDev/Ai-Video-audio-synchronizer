@@ -233,12 +233,12 @@ def _install_component_headless(comp, ctx, report_name: str, report_fields: dict
     manager = catalog.DownloadManager(progress=_progress, cancel=threading.Event())
     try:
         path = manager.install(comp, ctx)
+        config.mark_component_installed(comp.id, path)
     except Exception as exc:
         msg = f"{type(exc).__name__}: {exc}"
         print(f"\nInstall failed for {comp.id}: {msg}", file=sys.stderr)
         _write_report(False, msg, exc)
         return 1
-    config.mark_component_installed(comp.id, path)
     print(f"\nComponent {comp.id} installed to {path or files_dir}")
     _write_report(True)
     return 0
@@ -643,6 +643,7 @@ def _run_cli_batch(args, demo: bool) -> int:
     )
     runner.run()
 
+    calibration_error = None
     if runner.calibrations:
         def merge_calibrations(current):
             current.calibrated_cps = {
@@ -651,7 +652,12 @@ def _run_cli_batch(args, demo: bool) -> int:
             current.demo_mode = current.demo_mode or demo
             return current
 
-        settings = _config.update_settings(merge_calibrations)
+        try:
+            settings = _config.update_settings(merge_calibrations)
+        except Exception as exc:
+            calibration_error = f"{type(exc).__name__}: {exc}"
+            print(f"\nBatch calibration save failed: {calibration_error}",
+                  file=sys.stderr)
 
     report = {
         "ok": runner.ok,
@@ -661,6 +667,9 @@ def _run_cli_batch(args, demo: bool) -> int:
         "cancelled": runner.count("cancelled"),
         "items": [it.to_dict() for it in items],
     }
+    if calibration_error:
+        report["ok"] = False
+        report["error"] = calibration_error
     report_path = _config.app_data_dir() / "batch-report.json"
     try:
         report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
@@ -670,9 +679,11 @@ def _run_cli_batch(args, demo: bool) -> int:
     print(f"\nBatch finished: {report['done']}/{total} dubbed, "
           f"{report['failed']} failed, {report['cancelled']} cancelled. "
           f"Report: {report_path}", flush=True)
+    if calibration_error:
+        return 1
     if report["cancelled"]:
         return 130
-    return 0 if runner.ok else 1
+    return 0 if report["ok"] else 1
 
 
 if __name__ == "__main__":
