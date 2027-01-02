@@ -74,6 +74,27 @@ def test_start_downloads_rejects_concurrent_run(tmp_path, monkeypatch):
     assert api.get_download_status()["running"] is False
 
 
+def test_download_context_refreshes_latest_disk_settings(tmp_path, monkeypatch):
+    monkeypatch.setenv("AVSYNC_HOME", str(tmp_path))
+    import avsync.api as api_mod
+
+    config = api_mod.config
+    config.save_settings(config.Settings(
+        target_lang="en", profile="balanced", whisper_model="small"
+    ))
+    api = api_mod.Api()
+    other = api_mod.Api()
+    assert other.save_settings({
+        "target_lang": "fr", "profile": "quality", "whisper_model": "large"
+    })["ok"] is True
+
+    ctx = api._ctx({"whisper_model": ""})
+
+    assert (ctx.target_lang, ctx.profile, ctx.whisper_model) == (
+        "fr", "quality", "large"
+    )
+
+
 def test_download_settings_patch_failure_does_not_start_download(
     tmp_path, monkeypatch
 ):
