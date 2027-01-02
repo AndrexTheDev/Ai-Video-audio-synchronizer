@@ -580,7 +580,7 @@ def download_file(url: str, dest: str | Path, progress=None, cancel: threading.E
             raise DownloadError(
                 f"Checksum mismatch for {dest.name} (expected {sha256[:12]}…)."
             )
-        os.replace(tmp, dest)
+        config._durable_replace_file(tmp, dest)
     except urllib.error.URLError as exc:
         raise DownloadError(f"Download failed for {url}: {exc}") from exc
     finally:

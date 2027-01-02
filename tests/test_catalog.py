@@ -125,6 +125,72 @@ def test_download_stream_failure_preserves_destination_and_removes_partial_file(
     assert not partial.exists()
 
 
+def test_download_replace_uses_durable_persistence_helpers(tmp_path, monkeypatch):
+    src = tmp_path / "source.bin"
+    src.write_bytes(b"new-complete-file")
+    dest = tmp_path / "payload.bin"
+    events = []
+    monkeypatch.setattr(
+        catalog.config, "_fsync_file", lambda path: events.append("file")
+    )
+
+    def replace(source, destination):
+        events.append("replace")
+        catalog.os.replace(source, destination)
+
+    monkeypatch.setattr(catalog.config, "_replace_file", replace)
+    monkeypatch.setattr(
+        catalog.config, "_fsync_directory", lambda path: events.append("directory")
+    )
+
+    catalog.download_file(src.as_uri(), dest)
+
+    assert events == ["file", "replace", "directory"]
+    assert dest.read_bytes() == b"new-complete-file"
+
+
+def test_download_file_flush_failure_preserves_previous_file(tmp_path, monkeypatch):
+    src = tmp_path / "source.bin"
+    src.write_bytes(b"new-complete-file")
+    dest = tmp_path / "payload.bin"
+    dest.write_bytes(b"previous-complete-file")
+    real_fsync = catalog.config._fsync_file
+
+    def fail_download_fsync(path):
+        if path.name.endswith(".part"):
+            raise OSError("file fsync failed")
+        return real_fsync(path)
+
+    monkeypatch.setattr(catalog.config, "_fsync_file", fail_download_fsync)
+
+    with pytest.raises(OSError, match="file fsync failed"):
+        catalog.download_file(src.as_uri(), dest)
+
+    assert dest.read_bytes() == b"previous-complete-file"
+    assert not (tmp_path / "payload.bin.part").exists()
+
+
+def test_download_directory_flush_failure_restores_previous_file(
+    tmp_path, monkeypatch
+):
+    src = tmp_path / "source.bin"
+    src.write_bytes(b"new-complete-file")
+    dest = tmp_path / "payload.bin"
+    dest.write_bytes(b"previous-complete-file")
+
+    def fail_directory_fsync(path):
+        del path
+        raise OSError("directory fsync failed")
+
+    monkeypatch.setattr(catalog.config, "_fsync_directory", fail_directory_fsync)
+
+    with pytest.raises(OSError, match="directory fsync failed"):
+        catalog.download_file(src.as_uri(), dest)
+
+    assert dest.read_bytes() == b"previous-complete-file"
+    assert not (tmp_path / "payload.bin.part").exists()
+
+
 def test_download_plan_reports_installation_marking_failure(tmp_path, monkeypatch):
     monkeypatch.setenv("AVSYNC_HOME", str(tmp_path))
     ctx = DownloadContext(target_lang="de", profile="balanced")

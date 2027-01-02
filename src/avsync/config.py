@@ -15,6 +15,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -339,6 +340,88 @@ def _restore_file(path: Path, previous: bytes | None) -> None:
     except Exception:
         # Do not mask the original error with a second directory-flush error.
         pass
+
+
+def _backup_for_replace(path: Path) -> Path:
+    """Keep the old inode available for a best-effort rollback.
+
+    A hard link avoids copying large downloaded models.  Filesystems without
+    hard-link support fall back to a same-directory copy.  The backup is
+    flushed before the new file replaces the destination.
+    """
+    fd, backup_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".backup", dir=path.parent
+    )
+    os.close(fd)
+    backup = Path(backup_name)
+    try:
+        backup.unlink()
+        try:
+            os.link(path, backup)
+        except OSError:
+            shutil.copy2(path, backup)
+        _fsync_file(backup)
+        return backup
+    except Exception:
+        try:
+            backup.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _durable_replace_file(source: Path, destination: Path) -> None:
+    """Flush a written file and atomically replace it with rollback support.
+
+    The source must already be complete and in the destination directory.
+    Before replacement, the source is flushed and an existing destination is
+    preserved through a same-directory backup.  POSIX flushes the parent
+    directory after replacement; Windows uses the write-through move in
+    ``_replace_file``.  A post-replace directory-flush error attempts to
+    restore the old destination (or remove a newly created one).
+
+    This provides atomic visibility and best-effort failure handling, not a
+    cross-process transaction or a guarantee against every power-loss case.
+    Callers still need to serialize read-modify-write operations.
+    """
+    source = Path(source)
+    destination = Path(destination)
+    backup = None
+    replaced = False
+    rollback_failed = False
+    try:
+        _fsync_file(source)
+        if destination.exists():
+            backup = _backup_for_replace(destination)
+        _replace_file(source, destination)
+        replaced = True
+        _fsync_directory(destination.parent)
+    except Exception as write_error:
+        if replaced:
+            try:
+                if backup is None:
+                    destination.unlink(missing_ok=True)
+                else:
+                    _replace_file(backup, destination)
+                try:
+                    _fsync_directory(destination.parent)
+                except Exception:
+                    # Preserve the original flush error if rollback's flush
+                    # also fails.  Visible rollback was still attempted.
+                    pass
+            except Exception as rollback_error:
+                rollback_failed = True
+                raise RuntimeError(
+                    f"durable replace failed and rollback failed: {rollback_error}"
+                ) from write_error
+        raise
+    finally:
+        if backup is not None and not rollback_failed:
+            try:
+                backup.unlink(missing_ok=True)
+            except OSError:
+                # Cleanup must not hide the original operation result.
+                pass
 
 
 def _write_text_atomic(path: Path, text: str) -> None:
